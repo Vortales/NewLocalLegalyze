@@ -3428,8 +3428,33 @@ _SERVICE_BLOCK_LINE = re.compile(
 #: Маркеры служебного блока проверки: от них и до них — не текст документа.
 _INTAKE_BLOCK_START = re.compile(r"=*\s*ПРОВЕРКА\s+ОБРАЩЕНИЯ\s*=*", re.IGNORECASE)
 _INTAKE_BLOCK_END = re.compile(r"=*\s*КОНЕЦ\s+ПРОВЕРКИ\s*=*", re.IGNORECASE)
-_CHAINS_BLOCK_START = re.compile(r"=*\s*ЦЕПОЧКИ\s+ЭТАПА\s*2\s*=*", re.IGNORECASE)
-_CHAINS_BLOCK_END = re.compile(r"=*\s*КОНЕЦ\s+ЦЕПОЧЕК\s*=*", re.IGNORECASE)
+#: v67 (выгрузка «Постановлени_67.7z», решение пользователя `fix_all`):
+#: маркеры блока цепочек привязаны К СТРОКЕ ЦЕЛИКОМ и принимают оба написания
+#: ИИ — «ЦЕПОЧКА/ЦЕПОЧКИ ЭТАПА 2» и «КОНЕЦ ЦЕПОЧЕК» / «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2».
+#: Прежний поиск находил «ЦЕПОЧКИ ЭТАПА 2» ВНУТРИ строки «КОНЕЦ ЦЕПОЧКИ
+#: ЭТАПА 2», маркер конца «КОНЕЦ ЦЕПОЧЕК» не находился, и `_cut_block` вырезал
+#: всё до конца текста: на ответе из выгрузки (7268 знаков) оставалось 3727 —
+#: строки вариантов и шагов СОХРАНЯЛИСЬ в тексте документа, а «РЕКОМЕНДАЦИИ» и
+#: «===КОНЕЦ ОТВЕТА===» исчезали. Если бы блок цепочек стоял ПЕРЕД
+#: «ПОСТАНОВИЛ:», документ был бы стёрт целиком.
+_CHAINS_BLOCK_START = re.compile(
+    r"(?:ВАРИАНТЫ?\s+)?ЦЕПОЧК[ИИА]\s+ЭТАПА\s*2", re.IGNORECASE)
+_CHAINS_BLOCK_END = re.compile(
+    r"КОНЕЦ\s+(?:ЦЕПОЧЕК|ЦЕПОЧК[ИА](?:\s+ЭТАПА\s*2)?|ВАРИАНТОВ)",
+    re.IGNORECASE)
+#: Маркер начала блока НЕ принимается, если перед ним в той же строке стоит
+#: «КОНЕЦ»: строка «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2» содержит «ЦЕПОЧКИ ЭТАПА 2», и
+#: прежний поиск открывал блок на собственном маркере конца.
+_CHAINS_START_REJECT = re.compile(r"КОНЕЦ\s*$", re.IGNORECASE)
+#: Границы, до которых вырезается блок цепочек, если своего маркера конца нет
+#: (v67, `fix_all`): заголовок рекомендаций, маркер конца ответа и начало
+#: самого документа. Резать «до конца текста» нельзя — вместе со служебным
+#: блоком исчезал остальной ответ.
+_CHAINS_FALLBACK_ENDS = (
+    re.compile(r"РЕКОМЕНДАЦИИ(?:\s+ПРОКУРОРУ)?", re.IGNORECASE),
+    re.compile(r"КОНЕЦ\s+ОТВЕТА", re.IGNORECASE),
+    re.compile(r"(?:ПОСТАНОВИЛ|УСТАНОВИЛ)\s*:", re.IGNORECASE),
+)
 _PLAN_BLOCK_START = re.compile(r"=*\s*ПЛАН\s+ЭТАПА\s*2\s*=*", re.IGNORECASE)
 _PLAN_BLOCK_END = re.compile(r"=*\s*КОНЕЦ\s+ПЛАНА\s*=*", re.IGNORECASE)
 #: v64: блок «РЕКОМЕНДАЦИИ … КОНЕЦ РЕКОМЕНДАЦИЙ» требует промт (1.34, п.8.1.3),
@@ -3445,7 +3470,9 @@ def strip_service_blocks(text: str) -> str:
     В одном ответе этапа 1 приходят сразу три вещи:
 
     * служебный блок «ПРОВЕРКА ОБРАЩЕНИЯ … КОНЕЦ ПРОВЕРКИ»;
-    * блок вариантов цепочки «ЦЕПОЧКИ ЭТАПА 2 … КОНЕЦ ЦЕПОЧЕК»;
+    * блок вариантов цепочки «ЦЕПОЧКИ ЭТАПА 2 … КОНЕЦ ЦЕПОЧЕК» (v67: и в
+      написании ИИ — «ЦЕПОЧКА ЭТАПА 2 … КОНЕЦ ЦЕПОЧКИ ЭТАПА 2», строки
+      «ВАРИАНТ A — …» вырезаются вместе с блоком);
     * старый одиночный план «ПЛАН ЭТАПА 2 … КОНЕЦ ПЛАНА».
 
     Раньше они оставались в тексте и попадали в «УСТАНОВИЛ» печатаемого
@@ -3456,15 +3483,35 @@ def strip_service_blocks(text: str) -> str:
     result = str(text or "")
     if not result.strip():
         return result
-    for start_rx, end_rx in ((_INTAKE_BLOCK_START, _INTAKE_BLOCK_END),
-                            (_CHAINS_BLOCK_START, _CHAINS_BLOCK_END),
-                            (_PLAN_BLOCK_START, _PLAN_BLOCK_END),
-                            (_RECO_BLOCK_START, _RECO_BLOCK_END)):
-        result = _cut_block(result, start_rx, end_rx)
+    for start_rx, end_rx, fallback, reject in (
+            (_INTAKE_BLOCK_START, _INTAKE_BLOCK_END, (), None),
+            (_CHAINS_BLOCK_START, _CHAINS_BLOCK_END, _CHAINS_FALLBACK_ENDS,
+             _CHAINS_START_REJECT),
+            (_PLAN_BLOCK_START, _PLAN_BLOCK_END, (), None),
+            (_RECO_BLOCK_START, _RECO_BLOCK_END, (), None)):
+        result = _cut_block(result, start_rx, end_rx, fallback_ends=fallback,
+                            reject_before=reject)
     return result
 
 
-def _cut_block(text: str, start_rx, end_rx) -> str:
+def _find_block_start(text: str, start_rx, reject_before=None):
+    """Первый маркер начала блока, не являющийся хвостом маркера конца (v67).
+
+    `reject_before` проверяет текст ОТ НАЧАЛА СТРОКИ до найденного маркера:
+    «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2» содержит «ЦЕПОЧКИ ЭТАПА 2», и без этой проверки
+    блок открывался на собственном конце, а вырезалось всё после него.
+    """
+    for match in start_rx.finditer(text):
+        if reject_before is None:
+            return match
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if not reject_before.search(text[line_start:match.start()]):
+            return match
+    return None
+
+
+def _cut_block(text: str, start_rx, end_rx, fallback_ends=(),
+               reject_before=None) -> str:
     """Убирает один блок от маркера до маркера (без маркеров).
 
     v64: границы блока соединяются ПЕРЕВОДОМ СТРОКИ, а не пробелом. Раньше
@@ -3472,15 +3519,34 @@ def _cut_block(text: str, start_rx, end_rx) -> str:
     текст — «File РЕКОМЕНДАЦИИ» — и строковые фильтры мусора (`is_chat_junk`,
     `is_ui_noise`) такую строку уже не распознавала: она уезжала в «УСТАНОВИЛ»
     постановления (выгрузка `этап-1 — принятие.7z`).
+
+    v67 (`fix_all`): если маркера конца нет, блок с запасными границами
+    (`fallback_ends`) вырезается только до ближайшей из них — заголовок
+    рекомендаций, «КОНЕЦ ОТВЕТА», «ПОСТАНОВИЛ:»/«УСТАНОВИЛ:». Так документ,
+    стоящий ПОСЛЕ незакрытого блока цепочек, больше не стирается. До конца
+    текста режем только когда ни одной границы не найдено: на этом держится
+    защита v63 (образец «испорченный_установил_этап1.txt» — блок цепочек без
+    маркера конца внутри «УСТАНОВИЛ», схлопнутый в одну строку).
     """
     result = text
     while True:
-        start = start_rx.search(result)
+        start = _find_block_start(result, start_rx, reject_before)
         if start is None:
             return result
         tail = result[start.end():]
         end = end_rx.search(tail)
-        cut_to = start.end() + (end.end() if end else len(tail))
+        if end is not None:
+            cut_to = start.end() + end.end()
+        else:
+            cut_to = None
+            for boundary in fallback_ends or ():
+                found = boundary.search(tail)
+                if found is None:
+                    continue
+                position = start.end() + found.start()
+                cut_to = position if cut_to is None else min(cut_to, position)
+            if cut_to is None:
+                cut_to = len(result)      # границ нет — поведение v63/v64
         result = (result[:start.start()] + "\n" + result[cut_to:]).strip()
         if not result:
             return ""

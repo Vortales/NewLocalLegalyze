@@ -988,7 +988,7 @@ class FirstVersionIsRealTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 class ReleaseTests(unittest.TestCase):
-    """Версия 2.23.0, `universal-embedded-v67`, промт 1.38."""
+    """Версия 2.23.0, `universal-embedded-v67`, промты 1.38 и 1.39."""
 
     def test_version_is_bumped(self):
         config = _src("config.py")
@@ -1007,7 +1007,11 @@ class ReleaseTests(unittest.TestCase):
         text = (ROOT / "ИСПРАВЛЕНИЯ_v67.md").read_text(encoding="utf-8")
         for mark in ("п.1", "п.2", "п.3", "п.4", "п.5", "п.6", "п.7",
                      "Находка", "Постановление_66v.7z",
-                     "20261128-190131-18824-02d216"):
+                     "20261128-190131-18824-02d216",
+                     # разбор выгрузки «Постановлени_67.7z» (цепочки этапа 2)
+                     "Постановлени_67.7z", "20261128-224545-10052-7831a5",
+                     "ЦЕПОЧКА ЭТАПА 2", "single_chain", "fix_all",
+                     "strip_service_blocks", "promt 1.39"):
             self.assertIn(mark, text, mark)
 
     def test_prompt_is_not_shipped(self):
@@ -1015,6 +1019,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(list(ROOT.glob("promt*.txt")))
         prompts = ROOT.parent / "Для новой версии" / "Текущий промт"
         self.assertTrue((prompts / "promt 1.38.txt").is_file())
+        # Разбор выгрузки «Постановлени_67.7z»: маркеры блока цепочек
+        # прописаны дословно, выпущен промт 1.39 (1.38 остаётся в репозитории).
+        self.assertTrue((prompts / "promt 1.39.txt").is_file())
+        self.assertIn("Версия промта: 1.39.",
+                      (prompts / "promt 1.39.txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

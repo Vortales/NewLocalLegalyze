@@ -115,8 +115,34 @@ CHAIN_START = "===ЦЕПОЧКИ ЭТАПА 2==="
 CHAIN_END = "===КОНЕЦ ЦЕПОЧЕК==="
 #: v63: те же маркеры без «===» и в любом регистре. ИИ часто отвечает
 #: «ЦЕПОЧКИ ЭТАПА 2» отдельной строкой, а клиент искал строку с «===».
-_CHAIN_START_SOFT = re.compile(r"=*\s*ЦЕПОЧКИ\s+ЭТАПА\s*2\s*=*", re.I)
-_CHAIN_END_SOFT = re.compile(r"=*\s*КОНЕЦ\s+ЦЕПОЧЕК\s*=*", re.I)
+#: v67 (выгрузка «Постановлени_67.7z», сеанс 20261128-224545-10052-7831a5):
+#: ИИ ответил «ЦЕПОЧКА ЭТАПА 2» (единственное число, без «===») и
+#: «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2» — блок не разобрался, `work_chains=[]`, этап 2 не
+#: открылся. Поэтому маркер ищем ПО СТРОКЕ ЦЕЛИКОМ и в обоих числах, плюс
+#: заголовок «ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2». Привязка к строке обязательна:
+#: прежний поиск находил «ЦЕПОЧКИ ЭТАПА 2» ВНУТРИ строки «КОНЕЦ ЦЕПОЧКИ
+#: ЭТАПА 2», `chains_present()` сообщал «блок есть», а телом блока становился
+#: текст ПОСЛЕ него — рекомендации (в журнале `gov.intake.incomplete chains=0`).
+_CHAIN_START_SOFT = re.compile(
+    r"^[=*_\s]*(?:ВАРИАНТЫ?\s+)?ЦЕПОЧК[ИИА]\s+ЭТАПА\s*2[=*_\s]*$",
+    re.I | re.M)
+_CHAIN_END_SOFT = re.compile(
+    r"^[=*_\s]*КОНЕЦ\s+(?:ЦЕПОЧЕК|ЦЕПОЧК[ИА](?:\s+ЭТАПА\s*2)?|ВАРИАНТОВ)"
+    r"[=*_\s]*$", re.I | re.M)
+
+#: Мягкий маркер конца блока проверки обращения (v67): «КОНЕЦ ПРОВЕРКИ»
+#: отдельной строкой, с «===» или без.
+_INTAKE_END_LINE = re.compile(r"^[=*_\s]*КОНЕЦ\s+ПРОВЕРКИ[=*_\s]*$",
+                              re.I | re.M)
+
+#: Заголовок блока рекомендаций отдельной строкой (v67): «РЕКОМЕНДАЦИИ»,
+#: «===РЕКОМЕНДАЦИИ===», «РЕКОМЕНДАЦИИ ПРОКУРОРУ». Граница нужна, когда ИИ не
+#: поставил маркер конца цепочек: иначе пункты рекомендаций становились шагами.
+_RECO_HEAD_LINE = re.compile(
+    r"^[=*_\s]*РЕКОМЕНДАЦИИ(?:\s+ПРОКУРОРУ)?[=*_\s:]*$", re.I | re.M)
+
+#: Сколько шагов нужно, чтобы собрать цепочку без маркеров вариантов (v67).
+MIN_LOOSE_STEPS = 2
 
 
 def _plain_markers(text: str) -> str:
@@ -133,8 +159,14 @@ def _plain_markers(text: str) -> str:
         lines.append(stripped)
     return "\n".join(lines)
 #: Маркер одной цепочки внутри блока: «===ЦЕПОЧКА A: название===».
+#: v67: ИИ пишет и «ВАРИАНТ A — Полная проверка с истребованием материалов…»
+#: (выгрузка «Постановлени_67.7z»), поэтому принимаем оба слова, разделители
+#: «:», «.», «-», «—», «–» и кавычки вокруг буквы. Буква не должна сливаться
+#: со словом: «ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2» — заголовок блока, а не вариант
+#: (иначе появлялся бы фантомный вариант «Ы»).
 _CHAIN_LINE = re.compile(
-    r"^\s*=*\s*ЦЕПОЧКА\s*([A-ZА-Я0-9]{1,2})\s*(?:[:.\-—]\s*(.*?))?\s*=*\s*$",
+    r"^\s*=*\s*(?:ЦЕПОЧКА|ВАРИАНТ|ПУТЬ)(?![А-ЯЁа-яё])\s*[«\"\']?\s*"
+    r"([A-ZА-ЯЁ0-9]{1,2})\s*[»\"\']?\s*(?:[:.\-—–]\s*(.*?))?\s*=*\s*$",
     re.I)
 #: Строка шага: «1. О вызове …», «Шаг 2 — …», а также (v63) шаг БЕЗ номера —
 #: «Об истребовании информации — запросить …». Выгрузка `Постановление.7z`:
@@ -153,6 +185,89 @@ def chain_letters(count: int = MIN_CHAINS) -> list:
     return list(base[:max(1, min(int(count or MIN_CHAINS), MAX_CHAINS))])
 
 
+def _chains_body(body: str) -> str:
+    """Граница тела блока цепочек: маркер конца или начало рекомендаций (v67).
+
+    ИИ не всегда печатает «===КОНЕЦ ЦЕПОЧЕК===» (в выгрузке
+    «Постановлени_67.7z» было «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2»), а без границы в блок
+    попадали пункты рекомендаций: «Обратить особое внимание на статус …»
+    распознавалось как шаг последней цепочки.
+    """
+    text = str(body or "")
+    cut = len(text)
+    for regex in (_CHAIN_END_SOFT, _RECO_HEAD_LINE):
+        found = regex.search(text)
+        if found is not None:
+            cut = min(cut, found.start())
+    return text[:cut]
+
+
+def _step_from_line(stripped: str, next_n: int) -> dict | None:
+    """Шаг цепочки из одной строки (v63: с номером и без номера).
+
+    «1. О вызове на допрос — …», «Шаг 2 — …», «Об истребовании информации — …».
+    `next_n` — номер по порядку для строки без номера (`_renumber` всё равно
+    перенумерует шаги внутри цепочки).
+    """
+    step = _STEP_LINE.match(stripped)
+    if step:
+        title, why = _split_step_body(step.group(2))
+        return {
+            "n": int(step.group(1)),
+            "kind": ogp_chain.step_kind_from_text(title) or
+                    ogp_chain.step_kind_from_text(why),
+            "title": title,
+            "why": why,
+        }
+    if _STEP_NO_NUMBER.match(stripped):
+        # Название оставляем как у ИИ («Об истребовании видеофиксации»):
+        # именно оно печатается в подписи подэтапа и в имени PNG.
+        title, why = _split_step_body(stripped)
+        if len(title) >= 6:
+            return {
+                "n": next_n,
+                "kind": ogp_chain.step_kind_from_text(title) or
+                        ogp_chain.step_kind_from_text(why),
+                "title": title,
+                "why": why,
+            }
+    return None
+
+
+def _loose_chains(raw: str) -> list:
+    """Один вариант «A» из строк шагов, когда маркеров вариантов нет (v67).
+
+    Решение пользователя по выгрузке «Постановлени_67.7z» (`single_chain`):
+    этап 2 не должен блокироваться навсегда, если ИИ прислал шаги без
+    заголовков вариантов. Смотрим только ту часть ответа, которая идёт ПОСЛЕ
+    блока проверки обращения и ДО блока рекомендаций: в самой проверке тоже
+    бывают списки («Что проверить:»), а рекомендации — не шаги.
+    """
+    body = str(raw or "")
+    start = _INTAKE_END_LINE.search(body)
+    if start is not None:
+        body = body[start.end():]
+    end = _RECO_HEAD_LINE.search(body)
+    if end is not None:
+        body = body[:end.start()]
+    steps: list = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        step = _step_from_line(stripped, len(steps) + 1)
+        if step is not None:
+            steps.append(step)
+    if len(steps) < MIN_LOOSE_STEPS:
+        return []
+    return _renumber([{
+        "letter": "A",
+        "title": "порядок от ИИ",
+        "why": "",
+        "steps": steps,
+    }])
+
+
 def split_chains(text: str) -> list:
     """Разбирает блок «===ЦЕПОЧКИ ЭТАПА 2===» на варианты.
 
@@ -168,10 +283,7 @@ def split_chains(text: str) -> list:
     start_rx = _CHAIN_START_SOFT.search(raw)
     chains: list = []
     if start_rx is not None:
-        body = raw[start_rx.end():]
-        end_rx = _CHAIN_END_SOFT.search(body)
-        if end_rx is not None:
-            body = body[:end_rx.start()]
+        body = _chains_body(raw[start_rx.end():])
         current = None
         for line in body.splitlines():
             stripped = line.strip()
@@ -197,32 +309,9 @@ def split_chains(text: str) -> list:
             if why_line:
                 current["why"] = why_line.group(1).strip(" .")
                 continue
-            step = _STEP_LINE.match(stripped)
-            if step:
-                title, why = _split_step_body(step.group(2))
-                current["steps"].append({
-                    "n": int(step.group(1)),
-                    "kind": ogp_chain.step_kind_from_text(title) or
-                            ogp_chain.step_kind_from_text(why),
-                    "title": title,
-                    "why": why,
-                })
-                continue
-            # v63: шаг без номера — «Об истребовании видеофиксации — обязать …».
-            # Номер присваивается по порядку (см. `_renumber`).
-            plain = _STEP_NO_NUMBER.match(stripped)
-            if plain:
-                # Название оставляем как у ИИ («Об истребовании видеофиксации»):
-                # именно оно печатается в подписи подэтапа и в имени PNG.
-                title, why = _split_step_body(stripped)
-                if len(title) >= 6:
-                    current["steps"].append({
-                        "n": len(current["steps"]) + 1,
-                        "kind": ogp_chain.step_kind_from_text(title) or
-                                ogp_chain.step_kind_from_text(why),
-                        "title": title,
-                        "why": why,
-                    })
+            step = _step_from_line(stripped, len(current["steps"]) + 1)
+            if step is not None:
+                current["steps"].append(step)
     for chain in chains:
         chain["steps"].sort(key=lambda item: item["n"])
     chains = [chain for chain in chains if chain["steps"]]
@@ -238,7 +327,8 @@ def split_chains(text: str) -> list:
                        "title": step.get("title", ""),
                        "why": step.get("why", "")} for step in single],
         }]
-    return []
+    # v67 (`single_chain`): маркеров нет вовсе, но шаги в ответе есть.
+    return _loose_chains(raw)
 
 
 def _split_step_body(body: str) -> tuple:
@@ -261,10 +351,18 @@ def _renumber(chains: list) -> list:
 
 
 def chains_present(text: str) -> bool:
-    """Есть ли в ответе блок вариантов цепочки (v62, v63 — без «===»)."""
-    raw = str(text or "")
-    return (CHAIN_START in raw or bool(_CHAIN_START_SOFT.search(raw))
-            or ogp_chain.plan_present(raw))
+    """Есть ли в ответе блок вариантов цепочки (v62, v63 — без «===», v67 — по строке).
+
+    v67: маркер ищется ПО СТРОКЕ ЦЕЛИКОМ. Прежний поиск находил «ЦЕПОЧКИ
+    ЭТАПА 2» внутри строки «КОНЕЦ ЦЕПОЧКИ ЭТАПА 2» и сообщал, что блок
+    цепочек есть, когда разбор давал ноль вариантов.
+    """
+    raw = _plain_markers(str(text or ""))
+    if CHAIN_START in raw or _CHAIN_START_SOFT.search(raw):
+        return True
+    if ogp_chain.plan_present(raw):
+        return True
+    return any(_CHAIN_LINE.match(line.strip()) for line in raw.splitlines())
 
 
 #: Маркеры блока рекомендаций прокурору (промт 1.34, п.8.1.3). Блок служебный:
