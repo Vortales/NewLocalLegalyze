@@ -5,39 +5,59 @@
 
 * `a_staged` — вариант A внедрять поэтапно: сначала печать документа
   (вводная, обжалование, сроки), затем заявки в чат, затем самопроверка;
-* `reestr_json` — снимок базы брать как JSON (52 акта из «Законодательная
-  база.7z»), папку пользователь обновляет сам вместе с `Memphis.enc`;
 * `both_parts` — в вводной печатать «частями 1 и 2 статьи 36 Конституции»
   (часть 1 — место ОГП в структуре Департамента юстиции, часть 2 — надзор);
 * «нумерация на самом деле есть, но она автоматическая, и парсер её не видел;
-  возможно ли по порядку и по логике понять, какой это пункт статьи» — да:
-  клиент восстанавливает номера пунктов Регламента подачи обращений по
-  порядку блоков `list_item` внутри главы;
-* `nowhere` — папку `data/law_base/` не коммитить и не класть в архив: её
-  кладёт пользователь рядом с клиентом;
+  возможно ли по порядку и по логике понять, какой это пункт статьи» — да, но
+  с оговоркой ниже: клиент больше не разбирает базу, поэтому пункты глав он не
+  нумерует, а реквизиты называет ИИ, прочитав файл;
 * `delete_both` — архивы «Обратная свзять по 68 версии.7z» и «По новым
   документам.7z» из корня удалены.
 
+ГЛАВНОЕ изменение выпуска (решение пользователя от 02.12.2026): снимок базы
+`data/law_base/` (52 JSON из «Законодательная база.7z») из продукта УБРАН.
+Единственный источник актуальных норм — файл промта: пользователь кладёт
+`Memphis.enc` в папку «Промт», клиент расшифровывает его и отправляет ИИ
+вложением `Memphis.pdf`, в котором лежит вся законодательная база штата,
+включая Регламент подачи обращений. Прямая речь пользователя: «этот файл
+отправляется ИИ, ничего из него разбирать не нужно, главное сослаться, что
+нормы написаны в Memphis.enc», «разве нельзя просто сослаться на нормы
+регламента внутри файла, чтобы ИИ сам понимал, на основании чего принимает или
+отказывает в обращении?». Поэтому:
+
+* клиент НЕ читает и НЕ разбирает ни `.enc`, ни PDF (предложения парсить текст
+  из PDF, держать кэш разбора и утилиту обновления снимка пользователь отклонил);
+* заявки в чат ссылаются на сам файл и говорят, ЧТО в нём найти (смысловые
+  якоря `REQUEST_ANCHORS`), а реквизиты нормы — акт, статья, часть, пункт, а
+  для актов без статей пункт главы — ИИ называет дословно из файла;
+* источник — ВЫБРАННЫЙ промт (`config.json` → `selected_prompt`), а не
+  зашитое имя `Memphis.enc`: имя вложения повторяет правила
+  `main.pdf_file_name()`;
+* печать документа использует реквизиты-умолчания, сверенные с базой от
+  30.11.2026, и реквизиты из ответа ИИ (строка «Основание:»).
+
 Что проверяем:
 
-1. снимок базы читается, и ВСЕ ссылки подтверждаются ею;
-2. восстановленная нумерация пунктов Регламента — и что номер следует за
-   порядком пунктов в базе, а не зашит в коде;
-3. без базы печать уходит на запасные строки, и в них нет устаревших номеров
-   («статьи 27–28», «статья 16», «ст. 12 Регламента», «ст. 23 Регламента»);
-4. документ: вводная, пункт обжалования, сроки, основание отказа, отказ в
+1. источник норм — файл промта: имена, ссылка на вложение, статус;
+2. клиент базу не разбирает: нет ни чтения `.enc`/PDF, ни папки снимка;
+3. реквизиты-умолчания сверены с базой от 30.11.2026, устаревших номеров нет;
+4. смысловые якоря заявок: покрыты все виды, номеров в них нет;
+5. документ: вводная, пункт обжалования, сроки, основание отказа, отказ в
    удовлетворении, передача в суд;
-5. самопроверка `check_gov_document` называет действующие реквизиты;
-6. заявки в чат: памятки этапов, заявка проверки обращения, исходы цепочки,
-   форма обращения — и что заявка по-прежнему не читается как ответ ИИ;
-7. отметки выпуска 2.30.0 / `universal-embedded-v74` в этой папке.
+6. самопроверка `check_gov_document` требует норму и подсказывает источник;
+7. заявки в чат: памятки этапов, заявка проверки обращения, заявки узлов,
+   исходы цепочки, форма обращения — и что заявка не читается как ответ ИИ;
+8. папка выпуска: снимка базы нет ни в ней, ни в git, ни в архиве;
+9. отметки выпуска 2.30.0 / `universal-embedded-v74` и документация.
 """
 
 from __future__ import annotations
 
+import ast
 import json
-import shutil
+import re
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,24 +69,20 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gov_case                     # noqa: E402  (заявки в чат)
-import law_refs                     # noqa: E402  (реквизиты из базы)
+import law_refs                     # noqa: E402  (реквизиты и ссылка на файл)
 import ogp_appeal                   # noqa: E402  (форма обращения)
 import ogp_chain                    # noqa: E402  (исходы этапа 1)
+import ogp_stages                   # noqa: E402  (подсказки состояний)
 import postanovlenie_data as pdata  # noqa: E402  (своя заявка / ответ ИИ)
 import postanovlenie_prokuror_data as gdata   # noqa: E402
+
+#: Сколько тестов прогоняется по всей папке выпуска. Пинится в
+#: `ИСПРАВЛЕНИЯ_v74.md` строкой «Ran NNNN» — меняем вместе с документацией.
+TOTAL_TESTS = 1786
 
 
 def _src(name: str) -> str:
     return (ROOT / name).read_text(encoding="utf-8")
-
-
-def _base(test) -> law_refs.LawBase:
-    """Снимок базы или честный пропуск: папку кладёт пользователь (решение
-    `nowhere`), поэтому в чистом клоне её нет и тесты базы пропускаются."""
-    base = law_refs.load_base(reload=True)
-    if not base:
-        test.skipTest("нет снимка базы: папку data/law_base/ кладёт пользователь")
-    return base
 
 
 def _document(doc_type: str, **fields) -> gdata.PostanovlenieProkurora:
@@ -84,8 +100,8 @@ def _document(doc_type: str, **fields) -> gdata.PostanovlenieProkurora:
 
 
 #: Номера норм прежней редакции Регламента подачи обращений. Их НЕ ДОЛЖНО быть
-#: ни в печати, ни в заявках, ни в запасных строках: в снимке от 30.11.2026
-#: Регламент переиздан, и этих статей в нём нет.
+#: ни в печати, ни в заявках, ни в умолчаниях: в базе от 30.11.2026 Регламент
+#: переиздан, и этих статей в нём нет.
 STALE_MARKS = ("статьи 27–28", "статьями 27–28",
                "статья 16 Регламента", "статьи 16 Регламента",
                "ст. 16 Регламента", "ст. 12 Регламента",
@@ -94,236 +110,313 @@ STALE_MARKS = ("статьи 27–28", "статьями 27–28",
                "статьями 11, 12, 13 и 14", "части 4 статьи 6",
                "ст. 5 Регламента", "статьи 18–19")
 
+#: Сокращённые реквизиты («ч. 15 ст. 8») не должны попадать в заявки и
+#: памятки: там клиент говорит только о СМЫСЛЕ нормы и о файле-источнике.
+SHORT_REQUISITE = re.compile(r"(?:ст|ч|п|гл)\.\s*\d")
+
+#: API, которое ушло вместе со снимком базы.
+GONE_API = ("LawBase", "load_base", "data_roots", "find_law_folder",
+            "points_map", "REQUEST_FALLBACK", "_REQUEST_COMPOSERS",
+            "NO_NUMBERING_POINTS", "REG_GEN_SHORT", "LAW_BASE_DIRS")
+
+
+class _PromptConfigMixin:
+    """Подмена выбранного промта: имена источника читаются из `config.json`."""
+
+    def _select_prompt(self, selected: str) -> None:
+        import config
+        folder = Path(tempfile.mkdtemp(prefix="v74cfg-"))
+        self.addCleanup(lambda: folder.exists() and
+                        [item.unlink() for item in folder.iterdir()])
+        (folder / "config.json").write_text(
+            json.dumps({"selected_prompt": selected}, ensure_ascii=False),
+            encoding="utf-8")
+        self.addCleanup(setattr, config, "CONFIG_FILE", config.CONFIG_FILE)
+        config.CONFIG_FILE = folder / "config.json"
+        law_refs.reset_source_cache()
+        self.addCleanup(law_refs.reset_source_cache)
+
 
 # --------------------------------------------------------------------------- #
-#  1. Снимок базы и полнота ссылок
+#  1. Источник норм — файл промта, который уходит ИИ вложением
 # --------------------------------------------------------------------------- #
 
-class LawBaseSnapshotTests(unittest.TestCase):
-    """База читается, и каждая ссылка подтверждается ею."""
+class SourceFileTests(_PromptConfigMixin, unittest.TestCase):
+    """Имена источника, ссылка на вложение и статус — по выбранному промту."""
 
-    def test_snapshot_is_read(self):
-        base = _base(self)
-        self.assertEqual(base.count, 52)
-        self.assertTrue(base.parsed_at.startswith("2026-11-30"), base.parsed_at)
+    def test_default_names_are_the_user_prompt(self):
+        self.assertEqual(law_refs.SOURCE_ENC, "Memphis.enc")
+        self.assertEqual(law_refs.SOURCE_PDF, "Memphis.pdf")
+        self.assertEqual(law_refs.SOURCE_NAME,
+                         "приложенный файл законодательной базы")
 
-    def test_status_describes_the_snapshot(self):
-        base = _base(self)
-        status = law_refs.base_status(base)
-        self.assertEqual(status["acts"], 52)
-        self.assertEqual(status["policy"], law_refs.NO_NUMBERING_POINTS)
+    def test_names_follow_the_selected_prompt(self):
+        """Решение пользователя: источник — выбранный промт, не имя Memphis."""
+        self._select_prompt("Папка/Memphis.enc")
+        self.assertEqual(law_refs.source_file(), "Memphis.enc")
+        self.assertEqual(law_refs.source_pdf(), "Memphis.pdf")
+        self._select_prompt("promt 1.44.txt")
+        self.assertEqual(law_refs.source_file(), "promt 1.44.txt")
+        self.assertEqual(law_refs.source_pdf(), "promt 1.44.pdf")
+
+    def test_names_fall_back_when_no_prompt_is_selected(self):
+        self._select_prompt("")
+        self.assertEqual(law_refs.source_file(), law_refs.SOURCE_ENC)
+        self.assertEqual(law_refs.source_pdf(), law_refs.SOURCE_PDF)
+
+    def test_pdf_name_matches_the_main_window_rules(self):
+        """Имя вложения — как в `main.pdf_file_name`, но без импорта PyQt6."""
+        namespace = self._main_naming()
+        for name in ("Memphis.enc", "promt 1.44.txt", "База v2.bin",
+                     'имя<>:"/\\|?*.enc', "a.txt.enc", "  Memphis.PDF  "):
+            self._select_prompt(name)
+            self.assertEqual(law_refs.source_pdf(),
+                             namespace["pdf_file_name"](name), name)
+
+    def _main_naming(self) -> dict:
+        tree = ast.parse(_src("main.py"))
+        wanted = {"prompt_display_name", "pdf_file_name"}
+        body = [node for node in tree.body
+                if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+                or (isinstance(node, ast.Assign)
+                    and any(getattr(target, "id", "") == "_ILLEGAL_FS"
+                            for target in node.targets))]
+        self.assertEqual(len(body), 3, "правила именования в main.py изменились")
+        module = ast.fix_missing_locations(ast.Module(body=body,
+                                                      type_ignores=[]))
+        namespace = {"re": re}
+        exec(compile(module, "<main-naming>", "exec"), namespace)
+        return namespace
+
+    def test_note_points_at_the_attachment_and_forbids_invented_numbers(self):
+        note = law_refs.law_source_note()
+        self.assertTrue(note.startswith("НОРМЫ — В ПРИЛОЖЁННОМ ФАЙЛЕ (этап 1)"),
+                        note[:60])
+        for mark in (law_refs.source_pdf(), law_refs.source_file(), "папку "
+                     "«Промт»", "Регламент подачи обращений", "дословно",
+                     "не выдумывай", "акт, статья, часть, пункт", "пункт главы"):
+            self.assertIn(mark, note, mark)
+
+    def test_short_note_names_the_attachment(self):
+        note = law_refs.law_source_note(short=True)
+        self.assertIn(law_refs.source_pdf(), note)
+        self.assertIn("дословно из файла", note)
+        self.assertIn("номеров вне файла не выдумывай", note)
+        self.assertLess(len(note), len(law_refs.law_source_note()))
+
+    def test_note_follows_the_selected_prompt(self):
+        self._select_prompt("База форума.enc")
+        self.assertIn("База форума.pdf", law_refs.law_source_note())
+        self.assertIn("База форума.pdf", law_refs.law_source_note(short=True))
+        self.assertIn("База форума.pdf", law_refs.request_basis("form"))
+        self.assertIn("База форума.pdf", law_refs.node_basis("video", 2))
+
+    def test_status_describes_the_prompt_file_policy(self):
+        status = law_refs.base_status()
+        self.assertEqual(status["policy"], "prompt_file")
+        self.assertEqual(status["source"], law_refs.source_pdf())
+        self.assertEqual(status["encrypted"], law_refs.source_file())
+        self.assertEqual(status["acts"], 0)
+        self.assertEqual(status["folder"], "")
+        self.assertFalse(status["found"])
+        self.assertEqual(status["parsed_at"], "")
+        self.assertEqual(status["searched"], [])
         self.assertEqual(status["refs"], len(law_refs.LAW_REFS))
+        self.assertEqual(status["anchors"], len(law_refs.REQUEST_ANCHORS))
+        self.assertIn("selected_prompt", status)
 
-    def test_every_ref_is_confirmed_by_the_base(self):
-        base = _base(self)
-        self.assertEqual(law_refs.missing_refs(base), [])
+    def test_registry_is_complete(self):
+        self.assertEqual(len(law_refs.LAW_REFS), 65)
+        self.assertEqual(len(law_refs.REQUEST_ANCHORS), 18)
+        self.assertEqual(law_refs.missing_refs(), [])
+        self.assertEqual(law_refs.empty_anchors(), [])
 
-    def test_every_ref_is_described_and_has_a_fallback(self):
+    def test_every_ref_is_described(self):
         for key, ref in law_refs.LAW_REFS.items():
             self.assertEqual(ref.key, key, key)
             self.assertGreater(len(ref.meaning), 20, key)
-            self.assertTrue(ref.fallback.strip(), key)
-            self.assertTrue(ref.render.strip(), key)
-            self.assertTrue(ref.act.strip(), key)
-
-    def test_reglament_is_found_by_a_name_fragment(self):
-        base = _base(self)
-        act = base.find("Регламент подачи обращений")
-        self.assertIsNotNone(act)
-        self.assertIn("Регламент подачи обращений", act.title)
-        self.assertFalse(act.has_articles, "в действующей редакции статей нет")
-
-    def test_gov_law_and_charter_have_articles(self):
-        base = _base(self)
-        for fragment in ("О деятельности офиса Генерального прокурора",
-                         "Устав Офиса Генерального Прокурора",
-                         "Конституция штата Сан-Андреас",
-                         "Процессуальный кодекс"):
-            act = base.find(fragment)
-            self.assertIsNotNone(act, fragment)
-            self.assertTrue(act.has_articles, fragment)
+            self.assertTrue(ref.value.strip(), key)
+            info = law_refs.explain(key)
+            self.assertTrue(info["ok"], key)
+            self.assertEqual(info["reason"], "default", key)
+            self.assertEqual(info["source"], law_refs.source_pdf(), key)
 
 
 # --------------------------------------------------------------------------- #
-#  2. Восстановленная нумерация пунктов (ответ на вопрос пользователя)
+#  2. Клиент базу не разбирает: ни `.enc`, ни PDF, ни папки снимка
 # --------------------------------------------------------------------------- #
 
-class RecoveredNumberingTests(unittest.TestCase):
-    """Номер пункта клиент считает по порядку, а не хранит в коде."""
+class NoParsingTests(unittest.TestCase):
+    """Решение пользователя: «ничего из него разбирать не нужно»."""
 
-    def test_reglament_has_three_chapters(self):
-        base = _base(self)
-        points = law_refs.points_map(base)
-        self.assertEqual(list(points), ["I", "II", "III"])
+    def test_snapshot_api_is_gone(self):
+        for name in GONE_API:
+            self.assertFalse(hasattr(law_refs, name), name)
 
-    def test_points_are_counted_in_order(self):
-        base = _base(self)
-        points = law_refs.points_map(base)
-        self.assertEqual(len(points["I"]), 4)
-        self.assertEqual(len(points["II"]), 6)
-        self.assertEqual(len(points["III"]), 7)
-        for chapter, items in points.items():
-            self.assertEqual([ordinal for ordinal, _text in items],
-                             list(range(1, len(items) + 1)), chapter)
+    def test_module_does_not_decrypt_or_parse_anything(self):
+        tree = ast.parse(_src("law_refs.py"))
+        names = {node.id for node in ast.walk(tree)
+                 if isinstance(node, ast.Name)}
+        names |= {node.attr for node in ast.walk(tree)
+                  if isinstance(node, ast.Attribute)}
+        for banned in ("decrypt", "decrypt_data_auto", "decrypt_file",
+                       "read_enc", "load_enc", "extract_text", "PdfReader",
+                       "QPdfDocument", "load_base", "points_map"):
+            self.assertNotIn(banned, names, banned)
+        imports = {alias.name.split(".")[0]
+                   for node in ast.walk(tree)
+                   if isinstance(node, (ast.Import, ast.ImportFrom))
+                   for alias in node.names}
+        for banned in ("crypto_utils", "secure_store", "decrypt_tool",
+                       "pypdf", "PyPDF2", "pdfminer", "fitz", "PyQt6",
+                       "py7zr", "main"):
+            self.assertNotIn(banned, imports, banned)
+
+    def test_enc_name_is_only_the_default_constant(self):
+        """`.enc` в модуле — имя файла по умолчанию, а не путь для чтения."""
+        tree = ast.parse(_src("law_refs.py"))
+        literals = [node.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)]
+        enc_literals = {item for item in literals if item.endswith(".enc")}
+        self.assertEqual(enc_literals - set(law_refs._SERVICE_EXT),
+                         {law_refs.SOURCE_ENC})
+        self.assertNotIn("read_bytes", literals)
+
+    def test_release_has_no_snapshot_folder(self):
+        self.assertFalse((ROOT / "data" / "law_base").exists())
+        self.assertFalse((ROOT / "data" / "law_base").is_symlink())
+
+    def test_only_one_diagnostic_event_is_written(self):
+        """Журнал: единственное событие модуля — `law.request.basis`."""
+        source = _src("law_refs.py")
+        self.assertEqual(source.count("diag.event("), 1)
+        self.assertIn('"law.request.basis"', source)
+
+    def test_request_basis_reports_an_unknown_kind(self):
+        if law_refs.diag is None:
+            self.skipTest("диагностика недоступна")
+        with mock.patch.object(law_refs.diag, "event") as event:
+            self.assertEqual(law_refs.request_basis("нет такого вида"), "")
+        self.assertEqual(event.call_count, 1)
+        self.assertEqual(event.call_args.kwargs["reason"], "unknown_kind")
+        with mock.patch.object(law_refs.diag, "event") as event:
+            self.assertTrue(law_refs.request_basis("form"))
+        self.assertEqual(event.call_args.kwargs["reason"], "prompt_file")
+        self.assertEqual(event.call_args.kwargs["source"],
+                         law_refs.source_pdf())
+
+
+# --------------------------------------------------------------------------- #
+#  3. Реквизиты-умолчания: сверены с базой от 30.11.2026
+# --------------------------------------------------------------------------- #
+
+class RefValuesTests(unittest.TestCase):
+    """Умолчания печати — те же реквизиты, что в базе форума от 30.11.2026."""
+
+    EXPECTED = {
+        "preamble_constitution": "частями 1 и 2 статьи 36 Конституции штата "
+                                 "Сан-Андреас",
+        "preamble_gov_law": "частями 1, 2 и 6 статьи 8 Закона",
+        "preamble_reglament": "главой II Регламента подачи обращений",
+        "preamble_charter": "статьёй 10.6 Устава Офиса Генерального Прокурора",
+        "deadline_primary": "пункт 1 статьи 10.2 Устава Офиса Генерального "
+                            "Прокурора",
+        "deadline_primary_by": "пунктом 1 статьи 10.2 Устава",
+        "deadline_full": "пункт 2 статьи 10.2 Устава Офиса Генерального "
+                         "Прокурора",
+        "deadline_full_by": "пунктом 2 статьи 10.2 Устава",
+        "deadline_rule_reglament": "пункт 4 главы I Регламента подачи обращений",
+        "gov_charter_appeals": "статья 10.6 Устава Офиса Генерального Прокурора",
+        "refusal_requirements": "пункт 2 статьи 10.4 Устава",
+        "reglament_form": "пункт 2 главы II Регламента подачи обращений",
+        "reglament_accept": "пункт 4 главы II Регламента подачи обращений",
+        "reglament_amend": "пункт 5 главы II Регламента подачи обращений",
+        "reglament_refusal_grounds": "пункт 1 главы III Регламента подачи "
+                                     "обращений",
+        "reglament_refusal_content": "пункт 3 главы III Регламента подачи "
+                                     "обращений",
+        "reglament_stop": "пункт 4 главы III Регламента подачи обращений",
+        "reglament_final_decision": "пункт 5 главы III Регламента подачи "
+                                    "обращений",
+        "reglament_appeal": "пункт 6 главы III Регламента подачи обращений",
+        "appeal_right": "часть 15 статьи 8 Закона",
+        "appeal_deadline_rule": "часть 16 статьи 8 Закона",
+        "appeal_deadline_same": "часть 16 той же статьи",
+        "appeal_procedure_code": "статья 9 Процессуального кодекса штата "
+                                 "Сан-Андреас",
+        "final_decision": "пункт 2 статьи 10.2 Устава",
+        "refusal_grounds": "пунктом 1 главы III Регламента подачи обращений в "
+                           "Офис Генерального прокурора и пунктом 2 статьи "
+                           "10.4 Устава",
+        "refusal_in_satisfaction": "пункт 5 главы III Регламента подачи "
+                                   "обращений",
+        "court_transfer": "статья 23 Закона «О деятельности офиса Генерального "
+                          "прокурора штата San-Andreas»",
+        "gov_law_decisions": "ч. 6 ст. 8 Закона об ОГП",
+        "gov_law_appeal_short": "ч. 15 ст. 8 Закона об ОГП",
+        "gov_law_measures": "ч. 17 ст. 8 Закона об ОГП",
+        "gov_law_reactions": "ст. 9 Закона об ОГП (9.1–9.3)",
+        "gov_law_court_case": "ст. 23 Закона об ОГП",
+        "gov_law_case": "ст. 33 Закона об ОГП",
+        "ethics_penalty": "ст. 28 Этического кодекса",
+        "charter_deadline_primary_short": "п. 1 ст. 10.2 Устава ОГП",
+        "charter_deadline_full_short": "п. 2 ст. 10.2 Устава ОГП",
+        "charter_refusal_short": "п. 2 ст. 10.4 Устава ОГП",
+        "reglament_appeal_short": "п. 6 гл. III Регламента подачи обращений",
+    }
 
     def test_known_norms_kept_their_places(self):
-        base = _base(self)
-        expected = {
-            "deadline_rule_reglament": "пункт 4 главы I",
-            "reglament_form": "пункт 2 главы II",
-            "reglament_accept": "пункт 4 главы II",
-            "reglament_amend": "пункт 5 главы II",
-            "reglament_refusal_grounds": "пункт 1 главы III",
-            "reglament_refusal_content": "пункт 3 главы III",
-            "reglament_stop": "пункт 4 главы III",
-            "reglament_final_decision": "пункт 5 главы III",
-            "reglament_appeal": "пункт 6 главы III",
-        }
-        for key, requisit in expected.items():
-            value = law_refs.law_ref(key, base)
-            self.assertTrue(value.startswith(requisit),
-                            f"{key}: {value!r} != {requisit!r}…")
-            info = law_refs.explain(key, base)
-            self.assertEqual(info["reason"], "resolved_points", key)
+        for key, expected in self.EXPECTED.items():
+            self.assertTrue(law_refs.law_ref(key).startswith(expected),
+                            f"{key}: {law_refs.law_ref(key)!r}")
 
-    def test_number_follows_the_base_not_the_code(self):
-        """Переставили пункты в базе — напечатанный номер поехал за ней."""
-        folder = Path(tempfile.mkdtemp()) / "law_base"
-        folder.mkdir(parents=True)
-        try:
-            first = "Отказ должен содержать причину, основание и порядок обжалования."
-            second = "Рассмотрение прекращается при отзыве обращения или утрате предмета."
-            third = "Решения, действия и бездействие ОГП можно обжаловать уполномоченному прокурору или в суд."
-            self._write_act(folder, (first, second, third))
-            moved = law_refs.load_base(data_dir=folder.parent, reload=True)
-            self.assertEqual(law_refs.law_ref("reglament_appeal", moved),
-                             "пункт 3 главы III " + law_refs.REG_GEN_SHORT)
-            # тот же акт, но обжалование теперь первое
-            self._write_act(folder, (third, first, second))
-            moved = law_refs.load_base(data_dir=folder.parent, reload=True)
-            self.assertEqual(law_refs.law_ref("reglament_appeal", moved),
-                             "пункт 1 главы III " + law_refs.REG_GEN_SHORT)
-            self.assertEqual(law_refs.law_ref("reglament_refusal_content", moved),
-                             "пункт 2 главы III " + law_refs.REG_GEN_SHORT)
-        finally:
-            shutil.rmtree(folder.parent, ignore_errors=True)
+    def test_deadline_hours_come_from_the_charter(self):
+        self.assertEqual(law_refs.law_fact("deadline_primary", "hours"), "24")
+        self.assertEqual(law_refs.law_fact("deadline_full", "hours"), "72")
+        self.assertEqual(law_refs.law_fact("нет такого", "hours", "0"), "0")
 
-    def _write_act(self, folder: Path, points: tuple) -> None:
-        """Мини-акт в формате снимка: глава III и пункты блоками `list_item`."""
-        blocks = [{"type": "paragraph", "text": "Глава III. Отказ и результаты"}]
-        blocks += [{"type": "list_item", "text": text} for text in points]
-        act = {"format": "ultiparser-topic/1",
-               "title": "Регламент подачи обращений в Офис Генерального прокурора",
-               "parsed_at": "2026-11-30 13:44:24",
-               "posts": [{"n": 1, "author": "Pravik", "date": "13.11.2026",
-                          "text": "\n".join(p for p in points),
-                          "blocks": blocks}]}
-        (folder / "Регламент подачи обращений.json").write_text(
-            json.dumps(act, ensure_ascii=False), encoding="utf-8")
-
-    def test_points_are_recovered_from_plain_text_too(self):
-        """Если блоков в снимке нет, пункты берутся из строк-маркеров."""
-        folder = Path(tempfile.mkdtemp()) / "law_base"
-        folder.mkdir(parents=True)
-        try:
-            text = ("Глава III. Отказ и результаты рассмотрения\n"
-                    "- Если законом не установлен отдельный порядок, отказ "
-                    "допускается, когда нельзя установить заявителя.\n"
-                    "- Отказ должен содержать причину, основание и порядок "
-                    "обжалования, а также мотивировку решения.\n"
-                    "- Решения, действия и бездействие ОГП можно обжаловать "
-                    "уполномоченному прокурору или в суд в установленном порядке.\n")
-            act = {"format": "ultiparser-topic/1",
-                   "title": "Регламент подачи обращений в Офис Генерального прокурора",
-                   "parsed_at": "2026-11-30 13:44:24",
-                   "posts": [{"n": 1, "text": text, "blocks": []}]}
-            (folder / "Регламент подачи обращений.json").write_text(
-                json.dumps(act, ensure_ascii=False), encoding="utf-8")
-            base = law_refs.load_base(data_dir=folder.parent, reload=True)
-            self.assertEqual(law_refs.law_ref("reglament_appeal", base),
-                             "пункт 3 главы III " + law_refs.REG_GEN_SHORT)
-        finally:
-            shutil.rmtree(folder.parent, ignore_errors=True)
-
-    def test_act_without_points_is_printed_without_a_number(self):
-        """Ни статей, ни пунктов — номер не выдумываем (запасная политика)."""
-        folder = Path(tempfile.mkdtemp()) / "law_base"
-        folder.mkdir(parents=True)
-        try:
-            act = {"format": "ultiparser-topic/1",
-                   "title": "Регламент подачи обращений в Офис Генерального прокурора",
-                   "parsed_at": "2026-11-30 13:44:24",
-                   "posts": [{"n": 1, "text": "Порядок подачи обращений без "
-                                              "разбивки на пункты и статьи.",
-                              "blocks": [{"type": "paragraph",
-                                          "text": "Порядок подачи обращений."}]}]}
-            (folder / "Регламент подачи обращений.json").write_text(
-                json.dumps(act, ensure_ascii=False), encoding="utf-8")
-            base = law_refs.load_base(data_dir=folder.parent, reload=True)
-            value = law_refs.law_ref("reglament_appeal", base)
-            self.assertTrue(value, "пустая ссылка недопустима")
-            self.assertNotIn("пункт", value)
-            self.assertIn("Регламент", value)
-        finally:
-            shutil.rmtree(folder.parent, ignore_errors=True)
-
-
-# --------------------------------------------------------------------------- #
-#  3. Запасные строки (базы рядом нет)
-# --------------------------------------------------------------------------- #
-
-class FallbackTests(unittest.TestCase):
-    """Без базы документ остаётся рабочим и не печатает устаревшие номера."""
-
-    def setUp(self):
-        self.empty = law_refs.load_base(data_dir=Path(tempfile.mkdtemp()),
-                                        reload=True)
-        self.assertFalse(self.empty)
-
-    def test_every_ref_prints_something(self):
-        for key in law_refs.LAW_REFS:
-            self.assertTrue(law_refs.law_ref(key, self.empty).strip(), key)
-
-    def test_no_stale_numbers_in_fallbacks(self):
+    def test_no_stale_numbers_in_values(self):
+        """В печати устаревших номеров нет вовсе."""
         for key, ref in law_refs.LAW_REFS.items():
             for mark in STALE_MARKS:
-                self.assertNotIn(mark, ref.fallback, f"{key}: {mark}")
+                self.assertNotIn(mark, ref.value, f"{key}: {mark}")
 
-    def test_fallback_requisites_match_the_snapshot(self):
-        """Запасные строки — те же реквизиты, что подтверждены базой."""
-        base = _base(self)
-        for key in ("preamble_constitution", "appeal_right",
-                    "appeal_deadline_rule", "appeal_procedure_code",
-                    "deadline_primary", "deadline_full",
-                    "reglament_appeal", "reglament_refusal_grounds"):
-            self.assertEqual(law_refs.law_ref(key, self.empty),
-                             law_refs.law_ref(key, base), key)
+    def test_meanings_mention_old_numbers_only_as_a_note(self):
+        """Смысл нормы может назвать прежний реквизит — только как справку."""
+        for key, ref in law_refs.LAW_REFS.items():
+            marks = [mark for mark in STALE_MARKS if mark in ref.meaning]
+            if marks:
+                self.assertRegex(ref.meaning, r"прежн|было|устар", f"{key}: {marks}")
 
-    def test_intake_short_fallback_matches_the_composer(self):
-        """Без базы заявка этапа 1 печатает те же реквизиты, что и с ней."""
-        base = _base(self)
-        composed = law_refs.request_basis("intake_short", base)
-        fallback = law_refs.REQUEST_FALLBACK["intake_short"]
-        self.assertEqual(composed, fallback)
-        info = law_refs.explain("reglament_form", base)
-        self.assertEqual(info["reason"], "resolved_points")
-        self.assertIn("п. 2 гл. II", composed)
-        self.assertIn("п. 4 гл. I", composed)
+    def test_reglament_is_cited_by_chapter_points_not_articles(self):
+        """Регламент переиздан без статей — только пункты глав I–III."""
+        for key, ref in law_refs.LAW_REFS.items():
+            if "Регламента подачи обращений" not in ref.value:
+                continue
+            self.assertRegex(ref.value, r"глав\w*\s*(I|II|III)\b|гл\.\s*"
+                             r"(I|II|III)\b", key)
+            # статья у Регламента появиться не должна; статья Устава ОГП или
+            # Закона об ОГП рядом с пунктом главы — законная пара
+            # (`refusal_grounds`).
+            self.assertNotRegex(ref.value,
+                                r"стать\w*\s+[\d.]+\s+Регламента", key)
 
-    def test_request_kinds_are_covered_by_fallbacks(self):
-        for kind, composer in law_refs._REQUEST_COMPOSERS.items():
-            self.assertIn(kind, law_refs.REQUEST_FALLBACK, kind)
-            self.assertTrue(law_refs.REQUEST_FALLBACK[kind].strip(), kind)
-            self.assertTrue(law_refs.request_basis(kind, self.empty).strip(),
-                            kind)
+    def test_short_and_full_forms_agree(self):
+        pairs = (("deadline_full", "charter_deadline_full_short", "10.2"),
+                 ("deadline_primary", "charter_deadline_primary_short", "10.2"),
+                 ("refusal_requirements", "charter_refusal_short", "10.4"),
+                 ("appeal_right", "gov_law_appeal_short", "15"),
+                 ("appeal_procedure_code", "procedure_appeal_short", "9"),
+                 ("reglament_appeal", "reglament_appeal_short", "III"))
+        for full, short, number in pairs:
+            self.assertIn(number, law_refs.law_ref(full), full)
+            self.assertIn(number, law_refs.law_ref(short), short)
+            self.assertLess(len(law_refs.law_ref(short)),
+                            len(law_refs.law_ref(full)), short)
 
-    def test_request_fallbacks_have_no_stale_numbers(self):
-        for kind, text in law_refs.REQUEST_FALLBACK.items():
-            for mark in STALE_MARKS:
-                self.assertNotIn(mark, text, f"{kind}: {mark}")
-
-    def test_preamble_basis_without_base(self):
-        lines = law_refs.preamble_basis(self.empty)
+    def test_preamble_basis_is_three_lines(self):
+        lines = law_refs.preamble_basis()
         self.assertEqual(len(lines), 3)
         self.assertIn("частями 1 и 2 статьи 36 Конституции", lines[0])
         self.assertIn("частями 1, 2 и 6 статьи 8 Закона", lines[1])
@@ -331,22 +424,111 @@ class FallbackTests(unittest.TestCase):
         self.assertIn("статьёй 10.6 Устава Офиса Генерального Прокурора",
                       lines[2])
 
+    def test_unknown_key_is_reported_not_invented(self):
+        self.assertEqual(law_refs.law_ref("нет такого ключа"), "")
+        info = law_refs.explain("нет такого ключа")
+        self.assertFalse(info["ok"])
+        self.assertEqual(info["reason"], "unknown_key")
+        self.assertEqual(info["source"], law_refs.source_pdf())
+
 
 # --------------------------------------------------------------------------- #
-#  4. Печать документа (этап 1 внедрения)
+#  4. Смысловые якоря заявок: ЧТО найти в файле, без номеров норм
+# --------------------------------------------------------------------------- #
+
+class AnchorTests(unittest.TestCase):
+    """Якорь живёт и после двоеточия, и как самостоятельное предложение."""
+
+    def _kinds_used_in_code(self) -> set:
+        kinds = set()
+        for name in ("gov_case.py", "ogp_chain.py", "ogp_appeal.py",
+                     "postanovlenie_prokuror_data.py"):
+            source = _src(name)
+            kinds |= set(re.findall(r'request_(?:basis|anchor)\(\s*"([a-z_]+)"',
+                                    source))
+            kinds |= set(re.findall(r'"basis_kind":\s*"([a-z_]+)"', source))
+        kinds |= {value for value in law_refs.NODE_ANCHORS.values() if value}
+        kinds.add("notice")            # этап 3: уведомление заявителя
+        return kinds
+
+    def test_every_kind_used_by_code_has_an_anchor(self):
+        missing = self._kinds_used_in_code() - set(law_refs.REQUEST_ANCHORS)
+        self.assertEqual(missing, set(), sorted(missing))
+
+    def test_every_anchor_is_used_by_the_product(self):
+        unused = set(law_refs.REQUEST_ANCHORS) - self._kinds_used_in_code()
+        self.assertEqual(unused, set(), sorted(unused))
+
+    def test_anchors_carry_no_numbers(self):
+        for kind, anchor in law_refs.REQUEST_ANCHORS.items():
+            self.assertFalse(re.search(r"\d", anchor), f"{kind}: {anchor}")
+            self.assertIsNone(SHORT_REQUISITE.search(anchor), kind)
+            for mark in STALE_MARKS:
+                self.assertNotIn(mark, anchor, f"{kind}: {mark}")
+
+    def test_anchor_reads_alike_after_a_colon_and_as_a_sentence(self):
+        anchor = law_refs.request_anchor("form")
+        self.assertTrue(anchor)
+        self.assertEqual(anchor[0], anchor[0].lower(),
+                         "якорь должен быть нейтральной фразой")
+        self.assertFalse(anchor.endswith("."), anchor)
+        self.assertEqual(law_refs.capitalize(anchor),
+                         anchor[:1].upper() + anchor[1:])
+        self.assertEqual(law_refs.capitalize(""), "")
+
+    def test_request_basis_names_the_source_and_the_rule(self):
+        text = law_refs.request_basis("refuse")
+        self.assertTrue(text.startswith(law_refs.capitalize(
+            law_refs.request_anchor("refuse"))), text[:80])
+        self.assertIn("Источник — " + law_refs.SOURCE_NAME, text)
+        self.assertIn(law_refs.source_pdf(), text)
+        self.assertIn(law_refs.source_file(), text)
+        self.assertIn("назови дословно из файла", text)
+        self.assertTrue(text.endswith("."), text[-40:])
+        self.assertIsNone(SHORT_REQUISITE.search(text), text)
+
+    def test_unknown_kind_gives_an_empty_string(self):
+        self.assertEqual(law_refs.request_anchor("нет такого вида"), "")
+        self.assertEqual(law_refs.request_basis("нет такого вида"), "")
+
+    def test_node_anchor_covers_every_step_kind(self):
+        for kind in ogp_chain.STEP_KINDS:
+            self.assertIn(kind, law_refs.NODE_ANCHORS, kind)
+        self.assertEqual(law_refs.node_basis("video", 2).split(".")[0],
+                         "Найди в базе: " + law_refs.request_anchor("video"))
+        self.assertIn(law_refs.request_anchor("case_open"),
+                      law_refs.node_basis("case", 2))
+        self.assertIn(law_refs.request_anchor("summon"),
+                      law_refs.node_basis("interrogation", 2))
+        self.assertIn(law_refs.request_anchor("sanctions"),
+                      law_refs.node_basis("penalty", 2))
+
+    def test_node_basis_for_stages_one_and_three(self):
+        primary = law_refs.node_basis("", 1)
+        final = law_refs.node_basis("", 3)
+        self.assertIn(law_refs.request_anchor("intake"), primary)
+        self.assertIn(law_refs.request_anchor("merits"), final)
+        self.assertIn(law_refs.request_anchor("notice"), final)
+        for text in (primary, final, law_refs.node_basis("amend", 2)):
+            self.assertTrue(text[0].isupper(), text[:40])
+            self.assertTrue(text.endswith("."), text[-40:])
+            self.assertIn(law_refs.source_pdf(), text)
+            self.assertIsNone(SHORT_REQUISITE.search(text), text)
+
+
+# --------------------------------------------------------------------------- #
+#  5. Печать документа (этап 1 внедрения)
 # --------------------------------------------------------------------------- #
 
 class PreamblePrintTests(unittest.TestCase):
     """Вводная часть: решение пользователя `both_parts` и действующие акты."""
 
     def setUp(self):
-        self.base = law_refs.load_base(reload=True)
         self.doc = _document("О принятии обращения к собственному производству")
 
     def test_constitution_is_cited_by_both_parts(self):
-        text = self.doc.preamble()
         self.assertIn("частями 1 и 2 статьи 36 Конституции штата Сан-Андреас",
-                      text)
+                      self.doc.preamble())
 
     def test_gov_law_is_cited_by_parts_one_two_and_six(self):
         self.assertIn("частями 1, 2 и 6 статьи 8 Закона", self.doc.preamble())
@@ -357,25 +539,25 @@ class PreamblePrintTests(unittest.TestCase):
         self.assertIn("статьёй 10.6 Устава Офиса Генерального Прокурора", text)
 
     def test_no_stale_numbers_in_the_preamble(self):
-        text = self.doc.preamble()
         for mark in STALE_MARKS:
-            self.assertNotIn(mark, text)
+            self.assertNotIn(mark, self.doc.preamble())
+
+    def test_preamble_is_built_from_the_registry(self):
+        lines = law_refs.preamble_basis()
+        text = self.doc.preamble()
+        for line in lines:
+            self.assertIn(line, text, line[:60])
 
     def test_custom_basis_still_wins(self):
+        """Реквизиты, которые назвал ИИ, важнее умолчания клиента."""
         self.doc.preamble_basis = "частью 2 статьи 36 Конституции"
-        self.assertIn("частью 2 статьи 36 Конституции", self.doc.preamble())
-
-    def test_preamble_is_confirmed_by_the_base_when_it_is_present(self):
-        if not self.base:
-            self.skipTest("нет снимка базы")
-        for key in ("preamble_constitution", "preamble_gov_law",
-                    "preamble_reglament", "preamble_charter"):
-            info = law_refs.explain(key, self.base)
-            self.assertTrue(info["ok"], f"{key}: {info['reason']}")
+        text = self.doc.preamble()
+        self.assertIn("частью 2 статьи 36 Конституции", text)
+        self.assertNotIn("частями 1 и 2 статьи 36", text)
 
 
 class AppealPointPrintTests(unittest.TestCase):
-    """Пункт об обжаловании: кому, сроки и порядок — из действующей базы."""
+    """Пункт об обжаловании: кому, сроки и порядок — действующие реквизиты."""
 
     def setUp(self):
         self.point = _document(
@@ -423,7 +605,7 @@ class DecisionPointsPrintTests(unittest.TestCase):
                       "Прокурора", point)
         self.assertIn("пунктом 4 главы I Регламента подачи обращений", point)
 
-    def test_refusal_grounds_are_taken_from_the_base(self):
+    def test_refusal_grounds_are_the_current_ones(self):
         doc = _document("Об отказе в принятии обращения к рассмотрению")
         point = [item for item in doc.decision_points()
                  if item.startswith("Основание отказа")][0]
@@ -447,18 +629,17 @@ class DecisionPointsPrintTests(unittest.TestCase):
 
     def test_no_stale_numbers_in_any_resolution(self):
         for doc_type in gdata.GOV_DOC_TYPES:
-            doc = _document(doc_type)
-            text = " ".join(doc.decision_points())
+            text = " ".join(_document(doc_type).decision_points())
             for mark in STALE_MARKS:
                 self.assertNotIn(mark, text, f"{doc_type}: {mark}")
 
 
 # --------------------------------------------------------------------------- #
-#  5. Самопроверка документа (этап 3 внедрения)
+#  6. Самопроверка документа (этап 3 внедрения)
 # --------------------------------------------------------------------------- #
 
 class CheckDocumentTests(unittest.TestCase):
-    """Замечания называют действующие реквизиты, а не устаревшие статьи."""
+    """Замечание требует норму и подсказывает, где её взять — во вложении."""
 
     def test_deadline_over_the_limit_is_flagged_with_the_charter(self):
         doc = _document("О принятии обращения к собственному производству",
@@ -468,6 +649,7 @@ class CheckDocumentTests(unittest.TestCase):
         self.assertIn("120", issues)
         self.assertIn("пункт 1 статьи 10.2", issues)
         self.assertIn("пункт 2 статьи 10.2", issues)
+        self.assertIn(law_refs.source_pdf(), issues)
         self.assertNotIn("ст. 12", issues)
 
     def test_refusal_without_grounds_is_flagged_with_the_reglament_point(self):
@@ -478,7 +660,10 @@ class CheckDocumentTests(unittest.TestCase):
         issues = " ".join(gdata.check_gov_document(doc))
         self.assertIn("пунктом 1 главы III Регламента", issues)
         self.assertIn("статьи 10.4 Устава", issues)
+        self.assertIn("из законодательной базы", issues)
+        self.assertIn("точные реквизиты — во вложении", issues)
         self.assertNotIn("статьи 16", issues)
+        self.assertNotIn("действующей баз", issues)
 
     def test_reglament_reference_counts_as_a_ground(self):
         """Пункт главы Регламента — достаточная ссылка на норму (v74)."""
@@ -497,6 +682,7 @@ class CheckDocumentTests(unittest.TestCase):
         self.assertIn("часть 15 статьи 8", issues)
         self.assertIn("статья 9 Процессуального кодекса", issues)
         self.assertIn("пункт 6 главы III Регламента", issues)
+        self.assertIn(law_refs.source_pdf(), issues)
 
     def test_appeal_without_a_norm_is_flagged(self):
         doc = _document("Об отказе в принятии обращения к рассмотрению",
@@ -506,17 +692,22 @@ class CheckDocumentTests(unittest.TestCase):
         issues = " ".join(gdata.check_gov_document(doc))
         self.assertIn("без правовой нормы", issues)
         self.assertIn("часть 15 статьи 8", issues)
+        self.assertIn("из приложенной базы", issues)
         self.assertNotIn("27–28", issues)
 
     def test_norm_marks_accept_the_recovered_numbering(self):
-        """«пункт 6 главы III Регламента» — достаточная ссылка на норму."""
-        doc = _document("Об отказе в принятии обращения к рассмотрению",
-                        points=["Отказать в принятии обращения.",
-                                "Настоящее постановление может быть обжаловано "
-                                "вышестоящему прокурору (пункт 6 главы III "
-                                "Регламента подачи обращений)."])
-        issues = " ".join(gdata.check_gov_document(doc))
-        self.assertNotIn("без правовой нормы", issues)
+        """Нормой считается и пункт главы, и статья — как её назвал ИИ."""
+        for requisit in ("пункт 6 главы III Регламента подачи обращений",
+                         "часть 15 статьи 8 Закона об ОГП",
+                         "ст. 9 Процессуального кодекса",
+                         "п. 2 ст. 10.4 Устава ОГП"):
+            doc = _document("Об отказе в принятии обращения к рассмотрению",
+                            points=["Отказать в принятии обращения.",
+                                    "Настоящее постановление может быть "
+                                    f"обжаловано вышестоящему прокурору "
+                                    f"({requisit})."])
+            issues = " ".join(gdata.check_gov_document(doc))
+            self.assertNotIn("без правовой нормы", issues, requisit)
 
     def test_clean_documents_pass(self):
         for doc_type in gdata.GOV_DOC_TYPES:
@@ -528,7 +719,8 @@ class CheckDocumentTests(unittest.TestCase):
 
     def test_final_stage_needs_a_decision_on_the_merits(self):
         doc = _document("О привлечении к административной ответственности",
-                        points=["Принять к рассмотрению обращение Arkasha Zelenov."],
+                        points=["Принять к рассмотрению обращение Arkasha "
+                                "Zelenov."],
                         violation_clause="статья 28 Этического кодекса")
         issues = " ".join(gdata.check_gov_document(doc))
         self.assertIn("итоговое", issues.lower())
@@ -537,69 +729,99 @@ class CheckDocumentTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-#  6. Заявки в чат (этап 2 внедрения)
+#  7. Заявки в чат (этап 2 внедрения)
 # --------------------------------------------------------------------------- #
 
-class StageGuideTests(unittest.TestCase):
-    """Памятки этапов для ИИ: реквизиты из базы, устаревших номеров нет."""
+class StageGuideTests(_PromptConfigMixin, unittest.TestCase):
+    """Памятки этапов: смысл нормы + ссылка на вложение, номеров нет."""
 
-    def test_primary_guide_is_grounded(self):
-        text = gdata.GOV_STAGE_GUIDE[gdata.GOV_STAGE_PRIMARY]
+    def test_primary_guide_sends_the_ai_to_the_file(self):
+        text = gdata.gov_stage_guide(gdata.GOV_STAGE_PRIMARY)
         self.assertTrue(text.startswith("ЭТАП 1 — ПЕРВИЧНОЕ РЕШЕНИЕ"), text[:60])
-        for mark in ("ч. 3–5 ст. 8 Закона об ОГП", "ч. 6 ст. 8 Закона об ОГП",
-                     "ч. 15–16 ст. 8 Закона об ОГП",
-                     "ст. 10.6 Устава ОГП", "п. 1 ст. 10.2 Устава ОГП",
-                     "гл. III Регламента"):
-            self.assertIn(mark, text, mark)
+        for anchor in ("intake", "decisions", "appeal"):
+            self.assertIn(law_refs.request_anchor(anchor), text, anchor)
+        self.assertIn(law_refs.source_pdf(), text)
+        self.assertIn("дословно из файла", text)
 
-    def test_final_guide_is_grounded(self):
-        text = gdata.GOV_STAGE_GUIDE[gdata.GOV_STAGE_FINAL]
+    def test_final_guide_sends_the_ai_to_the_file(self):
+        text = gdata.gov_stage_guide(gdata.GOV_STAGE_FINAL)
         self.assertTrue(text.startswith("ЭТАП 2 — ИТОГОВОЕ РЕШЕНИЕ"), text[:60])
-        for mark in ("п. 2 ст. 10.2 Устава ОГП", "ч. 17 ст. 8 Закона об ОГП",
-                     "ст. 9 Закона об ОГП (9.1–9.3)", "ст. 33 Закона об ОГП",
-                     "ст. 28 Этического кодекса", "п. 5 гл. III Регламента"):
-            self.assertIn(mark, text, mark)
+        for anchor in ("merits", "sanctions", "court_case", "demand"):
+            self.assertIn(law_refs.request_anchor(anchor), text, anchor)
+        self.assertIn(law_refs.source_pdf(), text)
+        self.assertIn("номеров вне файла не выдумывай", text)
 
     def test_guides_forbid_invented_numbers(self):
-        for stage, text in gdata.GOV_STAGE_GUIDE.items():
-            self.assertIn("выдумывать", text, stage)
+        for stage in (gdata.GOV_STAGE_PRIMARY, gdata.GOV_STAGE_FINAL):
+            text = gdata.gov_stage_guide(stage)
+            self.assertIn("выдумывай", text, stage)
+            self.assertIsNone(SHORT_REQUISITE.search(text), stage)
             for mark in STALE_MARKS:
                 self.assertNotIn(mark, text, f"{stage}: {mark}")
 
-    def test_stage_titles_cite_the_charter_deadlines(self):
+    def test_guides_keep_the_stage_rules(self):
+        primary = gdata.gov_stage_guide(gdata.GOV_STAGE_PRIMARY)
+        final = gdata.gov_stage_guide(gdata.GOV_STAGE_FINAL)
+        self.assertIn("ровно четыре решения", primary)
+        self.assertIn("санкцию не назначай", primary)
+        self.assertIn("Определит ИИ по обстоятельствам", primary)
+        self.assertIn("выбери одну санкцию", final)
+        self.assertIn("Доказательства, которых нет в материалах, не выдумывай",
+                      final)
+
+    def test_guide_is_rebuilt_when_the_prompt_changes(self):
+        """Смена промта в сеансе: заявка ссылается на новое вложение."""
+        self.assertEqual(gdata.GOV_STAGE_GUIDE,
+                         {stage: gdata.gov_stage_guide(stage)
+                          for stage in gdata.GOV_STAGE_GUIDE})
+        self._select_prompt("База форума.enc")
+        for stage in (gdata.GOV_STAGE_PRIMARY, gdata.GOV_STAGE_FINAL):
+            self.assertIn("База форума.pdf", gdata.gov_stage_guide(stage))
+
+    def test_stage_titles_keep_deadlines_without_requisites(self):
         primary = gdata.GOV_STAGE_TITLES[gdata.GOV_STAGE_PRIMARY]
         final = gdata.GOV_STAGE_TITLES[gdata.GOV_STAGE_FINAL]
-        self.assertIn("до 24 часов", primary)
-        self.assertIn("п. 1 ст. 10.2 Устава ОГП", primary)
-        self.assertIn("до 72 часов", final)
-        self.assertIn("п. 2 ст. 10.2 Устава ОГП", final)
+        self.assertEqual(primary, "1. Первичное решение по обращению (до 24 "
+                                  "часов)")
+        self.assertEqual(final, "2. Итоговое решение по существу — санкция (до "
+                                "72 часов)")
         for text in (primary, final):
             self.assertNotIn("Регламента", text)
+            self.assertNotIn("Устава", text)
+            self.assertIsNone(SHORT_REQUISITE.search(text), text)
 
     def test_short_labels_still_fit_the_form(self):
         for stage, label in gdata.GOV_STAGE_SHORT.items():
             self.assertLessEqual(len(label), 46, f"{stage}: {label}")
 
 
-class IntakeRequestTests(unittest.TestCase):
-    """Заявка проверки обращения: нормы из базы и защита от самопрочтения."""
+class IntakeRequestTests(_PromptConfigMixin, unittest.TestCase):
+    """Заявка проверки обращения: ссылка на файл и защита от самопрочтения."""
 
     def setUp(self):
         case = gov_case.GovCase(number="1", appeal_raw="Обращение гражданина.")
         self.text = gov_case.intake_request(case, "Jonathan Raine")
 
-    def test_request_lists_the_current_norms(self):
-        self.assertIn("НОРМЫ ДЕЙСТВУЮЩЕЙ БАЗЫ (этап 1)", self.text)
-        for mark in ("ч. 3–5 ст. 8 Закона об ОГП", "ч. 6 ст. 8 Закона об ОГП",
-                     "п. 2 гл. II Регламента подачи обращений",
-                     "п. 4 гл. I Регламента подачи обращений",
-                     "ч. 7–8 ст. 8 Закона об ОГП", "ч. 9–12 ст. 8 Закона об ОГП",
-                     "ч. 13–14 ст. 8 Закона об ОГП",
-                     "ч. 15–16 ст. 8 Закона об ОГП",
-                     "п. 1 ст. 10.2 Устава ОГП", "п. 2 ст. 10.2 Устава ОГП",
-                     "ст. 9 Процессуального кодекса",
-                     "гл. III Регламента подачи обращений"):
-            self.assertIn(mark, self.text, mark)
+    def test_request_points_at_the_attachment(self):
+        self.assertIn(law_refs.law_source_note(), self.text)
+        self.assertIn("Найти в нём: " + law_refs.request_anchor("intake_short"),
+                      self.text)
+        self.assertIn(law_refs.source_pdf(), self.text)
+        self.assertIn(law_refs.source_file(), self.text)
+
+    def test_request_lists_what_to_find_not_the_numbers(self):
+        self.assertIn("форма обращения и обязательные сведения", self.text)
+        self.assertIn("четыре решения по обращению", self.text)
+        self.assertIn("основания отказа", self.text)
+        self.assertIn("порядок и сроки обжалования", self.text)
+        self.assertIsNone(SHORT_REQUISITE.search(
+            [line for line in self.text.splitlines()
+             if line.startswith("НОРМЫ")][0]))
+
+    def test_request_still_demands_a_number_from_the_ai(self):
+        """Номер нормы требует ИИ — из файла, а не печатает клиент."""
+        self.assertIn("НОМЕР конкретной нормы", self.text)
+        self.assertIn("называй её реквизиты дословно", self.text)
 
     def test_request_has_no_stale_numbers(self):
         for mark in STALE_MARKS:
@@ -614,9 +836,10 @@ class IntakeRequestTests(unittest.TestCase):
 
     def test_request_fits_the_length_limit(self):
         limit = pdata._INTAKE_REQUEST_LIMIT
-        self.assertLessEqual(len(self.text), limit,
-                             f"заявка {len(self.text)} > лимита {limit}")
         self.assertEqual(limit, 6000)
+        self.assertEqual(len(self.text), 4609,
+                         "длина заявки пинится в ИСПРАВЛЕНИЯ_v74.md")
+        self.assertLessEqual(len(self.text), limit)
 
     def test_answer_with_a_state_line_is_not_our_request(self):
         """Защита v74: длинный текст со строкой состояния — это ответ ИИ."""
@@ -625,227 +848,176 @@ class IntakeRequestTests(unittest.TestCase):
 
     def test_norm_block_is_one_line_with_a_menu_marker(self):
         lines = [line for line in self.text.splitlines()
-                 if line.startswith("НОРМЫ ДЕЙСТВУЮЩЕЙ БАЗЫ")]
+                 if line.startswith("НОРМЫ — В ПРИЛОЖЁННОМ ФАЙЛЕ")]
         self.assertEqual(len(lines), 1)
         self.assertTrue(gdata._is_state_menu(lines[0]),
                         "строку должен отсекать фильтр описаний формата")
 
+    def test_request_names_the_selected_prompt(self):
+        self._select_prompt("База форума.enc")
+        case = gov_case.GovCase(number="1", appeal_raw="Обращение гражданина.")
+        text = gov_case.intake_request(case, "Jonathan Raine")
+        self.assertIn("База форума.pdf", text)
+        self.assertTrue(pdata.is_own_request(text))
+
+
+class NodeRequestTests(_PromptConfigMixin, unittest.TestCase):
+    """Заявки узлов этапа 2 тоже ссылаются на файл базы."""
+
+    def _case(self) -> gov_case.GovCase:
+        case = gov_case.GovCase(number="1", appeal_raw="Обращение гражданина.")
+        case.work_plan = [{"n": 1, "title": "Об истребовании видеофиксации",
+                           "kind": "video", "why": "нужна запись"}]
+        return case
+
+    def test_stage_one_node_carries_the_intake_anchor(self):
+        text = gov_case.node_document_request(self._case(), "1",
+                                              "Jonathan Raine")
+        self.assertIn(law_refs.node_basis("", 1), text)
+        self.assertIn(law_refs.request_anchor("intake"), text)
+        self.assertIn(law_refs.source_pdf(), text)
+
+    def test_step_node_carries_the_step_anchor(self):
+        text = gov_case.node_document_request(self._case(), "2.1",
+                                              "Jonathan Raine")
+        self.assertIn(law_refs.request_anchor("video"), text)
+        self.assertIn(law_refs.source_pdf(), text)
+
+    def test_close_node_carries_merits_and_notice(self):
+        text = gov_case.node_document_request(self._case(), "3",
+                                              "Jonathan Raine")
+        self.assertIn(law_refs.request_anchor("merits"), text)
+        self.assertIn(law_refs.request_anchor("notice"), text)
+
+    def test_node_requests_are_still_our_own(self):
+        for kind in ("1", "2.1", "3"):
+            text = gov_case.node_document_request(self._case(), kind,
+                                                  "Jonathan Raine")
+            self.assertTrue(pdata.is_own_request(text), kind)
+            self.assertFalse(pdata._has_document_body(text), kind)
+            for mark in STALE_MARKS:
+                self.assertNotIn(mark, text, f"{kind}: {mark}")
+
 
 class ChainAndFormRequestTests(unittest.TestCase):
-    """Исходы цепочки и форма обращения — тоже из действующей базы."""
+    """Исходы цепочки и форма обращения — тоже со ссылкой на файл."""
 
-    def test_every_outcome_has_a_basis_kind(self):
+    def test_every_outcome_has_an_anchor_kind(self):
         for outcome, data in ogp_chain.OUTCOMES.items():
             self.assertIn("basis_kind", data, outcome)
-            self.assertIn(data["basis_kind"], law_refs._REQUEST_COMPOSERS,
-                          outcome)
+            self.assertIn(data["basis_kind"], law_refs.REQUEST_ANCHORS, outcome)
             self.assertTrue(ogp_chain.outcome_basis(outcome).strip(), outcome)
 
-    def test_outcome_bases_are_grounded(self):
+    def test_outcome_bases_send_the_ai_to_the_file(self):
         expected = {
-            ogp_chain.OUTCOME_ACCEPT: "ч. 6 п. «а» ст. 8 Закона об ОГП",
-            ogp_chain.OUTCOME_REFUSE: "ч. 7–8 ст. 8 Закона об ОГП",
-            ogp_chain.OUTCOME_REDIRECT: "ч. 9–12 ст. 8 Закона об ОГП",
-            ogp_chain.OUTCOME_STOP: "ч. 13–14 ст. 8 Закона об ОГП",
+            ogp_chain.OUTCOME_ACCEPT: "accept",
+            ogp_chain.OUTCOME_REFUSE: "refuse",
+            ogp_chain.OUTCOME_REDIRECT: "redirect",
+            ogp_chain.OUTCOME_STOP: "stop",
+            ogp_chain.OUTCOME_DEFECTS: "defects",
         }
-        for outcome, requisit in expected.items():
-            self.assertIn(requisit, ogp_chain.outcome_basis(outcome), outcome)
+        for outcome, kind in expected.items():
+            text = ogp_chain.outcome_basis(outcome)
+            self.assertIn(law_refs.capitalize(law_refs.request_anchor(kind)),
+                          text, outcome)
+            self.assertIn(law_refs.source_pdf(), text, outcome)
+            self.assertIn("назови дословно из файла", text, outcome)
 
     def test_outcome_bases_have_no_stale_numbers(self):
         for outcome in ogp_chain.OUTCOME_ORDER:
             text = ogp_chain.outcome_basis(outcome)
+            self.assertIsNone(SHORT_REQUISITE.search(text), outcome)
             for mark in STALE_MARKS:
                 self.assertNotIn(mark, text, f"{outcome}: {mark}")
 
     def test_unknown_outcome_gives_an_empty_basis(self):
         self.assertEqual(ogp_chain.outcome_basis("нет такого исхода"), "")
 
-    def test_appeal_form_header_is_grounded(self):
-        header = ogp_appeal._HEADER
-        self.assertIn("ч. 3–5 ст. 8 Закона об ОГП", header)
-        self.assertIn("п. 2 гл. II Регламента подачи обращений", header)
+    def test_appeal_form_header_points_at_the_file(self):
+        header = ogp_appeal._header()
+        self.assertIn("ОБРАЩЕНИЕ В ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА", header)
+        self.assertIn(law_refs.capitalize(law_refs.request_anchor("form")),
+                      header)
+        self.assertIn(law_refs.source_pdf(), header)
+        self.assertIn("дословно из файла", header)
+        self.assertNotIn("..", header)
+        self.assertIsNone(SHORT_REQUISITE.search(header), header)
         for mark in STALE_MARKS:
             self.assertNotIn(mark, header, mark)
 
+    def test_appeal_request_carries_the_header_and_the_markers(self):
+        text = ogp_appeal.build_request({"applicant_name": "Arkasha Zelenov"},
+                                        subject="Жалоба")
+        self.assertTrue(text.startswith(ogp_appeal._header().splitlines()[0]))
+        self.assertIn(law_refs.source_pdf(), text)
+        self.assertIn(ogp_appeal.APPEAL_START, text)
+        self.assertIn(ogp_appeal.APPEAL_END, text)
+
     def test_stage_one_hint_has_no_stale_article(self):
-        import ogp_stages
         hint = ogp_stages.STAGE1_HINTS[ogp_stages.STATE_REFUSE]
         self.assertIn("Закону об ОГП", hint)
+        self.assertIn("с номером нормы", hint)
+        self.assertIsNone(SHORT_REQUISITE.search(hint), hint)
         for mark in STALE_MARKS:
             self.assertNotIn(mark, hint, mark)
 
 
 # --------------------------------------------------------------------------- #
-#  7. Папка базы: решение пользователя `nowhere`
+#  8. Папка выпуска: снимка базы нет ни в ней, ни в git, ни в архиве
 # --------------------------------------------------------------------------- #
 
-class LawBaseFolderTests(unittest.TestCase):
-    """Снимок базы кладёт пользователь: в git и в архиве версии его нет."""
+class ReleaseFolderTests(unittest.TestCase):
+    """Единственный носитель базы — `Memphis.enc` в папке «Промт»."""
 
     def test_snapshot_folder_is_ignored_by_git(self):
         ignore = (REPO / ".gitignore").read_text(encoding="utf-8")
-        self.assertIn("data/law_base/", ignore)
+        self.assertIn("**/data/law_base/", ignore)
+        local = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("data/law_base/", local)
 
-    def test_readme_explains_where_the_snapshot_lives(self):
-        readme = _src("README.md")
-        self.assertIn("data/law_base/", readme)
-        self.assertIn("Memphis.enc", readme)
-        self.assertIn("рядом с exe", readme)
-        notes = (ROOT / "ИСПРАВЛЕНИЯ_v74.md").read_text(encoding="utf-8")
-        self.assertIn("data_roots", notes)
-        self.assertIn("%APPDATA%", notes)
+    def test_build_script_does_not_carry_the_snapshot(self):
+        for name in ("build_nuitka_standalone.ps1", "СБОРКА_NUITKA.txt"):
+            self.assertNotIn("law_base", _src(name), name)
+        self.assertIn('"--include-data-dir=data=data"',
+                      _src("build_nuitka_standalone.ps1"))
 
     def test_archive_does_not_carry_the_snapshot(self):
         archive = ROOT / "TestLegalUniversal_v74_полная_версия.tar.gz"
         if not archive.is_file():
             self.skipTest("архив версии ещё не собран")
-        import tarfile
         with tarfile.open(archive) as pack:
             names = pack.getnames()
         self.assertTrue(names)
         self.assertFalse(any("law_base" in name for name in names),
                          "снимок базы не должен попадать в архив")
+        self.assertTrue(any(name.endswith("law_refs.py") for name in names))
 
-    def test_module_does_not_read_the_encrypted_file(self):
-        """Клиент не расшифровывает `Memphis.enc` — только JSON-снимок.
+    def test_data_folder_keeps_fonts_and_the_reestr(self):
+        """`data/reestr/` не тронута: её читает `default_regulation_path`."""
+        folder = ROOT / "data" / "reestr"
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(len(list(folder.glob("*.json"))), 1)
+        self.assertTrue(pdata.default_regulation_path(ROOT / "data"))
+        self.assertTrue((ROOT / "data" / "fonts").is_dir())
 
-        Проверяем код (ast), а не текст докстринга: упоминание имени файла в
-        комментарии не делает клиента расшифровщиком.
-        """
-        import ast
-        tree = ast.parse(_src("law_refs.py"))
-        names = {node.id for node in ast.walk(tree)
-                 if isinstance(node, ast.Name)}
-        names |= {node.attr for node in ast.walk(tree)
-                  if isinstance(node, ast.Attribute)}
-        for banned in ("decrypt", "decrypt_file", "read_enc", "load_enc"):
-            self.assertNotIn(banned, names, banned)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                self.assertFalse(node.value.endswith(".enc"), node.value)
-        imports = {alias.name for node in ast.walk(tree)
-                   if isinstance(node, (ast.Import, ast.ImportFrom))
-                   for alias in node.names}
-        self.assertNotIn("py7zr", imports)
-        self.assertNotIn("crypto_utils", imports)
-        self.assertIn('LAW_BASE_DIRS = ("law_base", "reestr")',
-                      _src("law_refs.py"))
-
-
-# --------------------------------------------------------------------------- #
-#  7.1. Где клиент ищет снимок: рядом с exe, а не только внутри сборки
-# --------------------------------------------------------------------------- #
-
-class SnapshotLocationTests(unittest.TestCase):
-    """Папку базы пользователь кладёт рядом с программой — клиент обязан её
-    найти и в исходниках, и в собранном exe (порядок корней как в
-    `main._program_dir()`, v35)."""
-
-    ACT = "Регламент подачи обращений"
-
-    def _snapshot(self, folder: Path, points: int = 3) -> None:
-        folder.mkdir(parents=True, exist_ok=True)
-        texts = ["Если законом не установлен отдельный порядок, отказ "
-                 "допускается, когда нельзя установить заявителя.",
-                 "Отказ должен содержать причину, основание и порядок "
-                 "обжалования, а также мотивировку решения.",
-                 "Решения, действия и бездействие ОГП можно обжаловать "
-                 "уполномоченному прокурору или в суд."]
-        blocks = [{"type": "paragraph", "text": "Глава III. Отказ и результаты"}]
-        blocks += [{"type": "list_item", "text": text}
-                   for text in texts[:points]]
-        act = {"format": "ultiparser-topic/1",
-               "title": self.ACT + " в Офис Генерального прокурора",
-               "parsed_at": "2026-11-30 13:44:24",
-               "posts": [{"n": 1, "text": " ".join(texts[:points]),
-                          "blocks": blocks}]}
-        (folder / (self.ACT + ".json")).write_text(
-            json.dumps(act, ensure_ascii=False), encoding="utf-8")
-
-    def tearDown(self):
-        # кэш снимка возвращаем на настоящий: тесты не должны оставлять за
-        # собой временную базу
-        self.addCleanup(law_refs.load_base, reload=True)
-
-    def test_module_folder_and_app_dir_are_roots(self):
-        import config
-        roots = [Path(root) for root in law_refs.data_roots()]
-        self.assertIn(Path(law_refs.__file__).resolve().parent, roots)
-        self.assertEqual(roots[-1], Path(config.APP_DIR))
-
-    def test_exe_folder_is_the_first_root_when_compiled(self):
-        program = Path(tempfile.mkdtemp())
-        try:
-            with mock.patch.object(sys, "frozen", True, create=True), \
-                    mock.patch.object(sys, "executable",
-                                      str(program / "Legalyze.exe")):
-                roots = [Path(root) for root in law_refs.data_roots()]
-            self.assertEqual(roots[0], program)
-        finally:
-            shutil.rmtree(program, ignore_errors=True)
-
-    def test_snapshot_next_to_the_exe_is_used(self):
-        """Снимок рядом с exe выигрывает у копии внутри сборки."""
-        program = Path(tempfile.mkdtemp())
-        bundle = Path(tempfile.mkdtemp())
-        try:
-            self._snapshot(program / "data" / "law_base", points=3)
-            self._snapshot(bundle / "data" / "law_base", points=2)
-            found, paths, searched = law_refs.find_law_folder(
-                roots=(program, bundle))
-            self.assertEqual(found, program / "data" / "law_base")
-            self.assertEqual(len(paths), 1)
-            self.assertEqual(searched[0],
-                             str(program / "data" / "law_base"))
-            with mock.patch.object(sys, "frozen", True, create=True), \
-                    mock.patch.object(sys, "executable",
-                                      str(program / "Legalyze.exe")), \
-                    mock.patch("config.RESOURCE_DIR", bundle):
-                base = law_refs.load_base(reload=True)
-                self.assertEqual(base.count, 1)
-                self.assertEqual(Path(base.folder).parent.parent, program)
-                # три пункта в главе → обжалование это пункт 3
-                self.assertTrue(
-                    law_refs.law_ref("reglament_appeal", base)
-                    .startswith("пункт 3 главы III"),
-                    law_refs.law_ref("reglament_appeal", base))
-        finally:
-            shutil.rmtree(program, ignore_errors=True)
-            shutil.rmtree(bundle, ignore_errors=True)
-
-    def test_reestr_is_used_when_law_base_is_absent(self):
-        program = Path(tempfile.mkdtemp())
-        try:
-            self._snapshot(program / "data" / "reestr", points=2)
-            found, paths, searched = law_refs.find_law_folder(roots=(program,))
-            self.assertEqual(found, program / "data" / "reestr")
-            self.assertEqual(len(paths), 1)
-            self.assertEqual(len(searched), 2, searched)
-        finally:
-            shutil.rmtree(program, ignore_errors=True)
-
-    def test_missing_snapshot_reports_where_it_looked(self):
-        empty = Path(tempfile.mkdtemp())
-        try:
-            found, paths, searched = law_refs.find_law_folder(roots=(empty,))
-            self.assertIsNone(found)
-            self.assertEqual(paths, [])
-            self.assertEqual(searched, (str(empty / "data" / "law_base"),
-                                        str(empty / "data" / "reestr")))
-            base = law_refs.load_base(data_dir=empty, reload=True)
-            self.assertFalse(base)
-            status = law_refs.base_status(base)
-            self.assertFalse(status["found"])
-            self.assertEqual(len(status["searched"]), 2)
-            # печать при этом не ломается — запасные строки
-            self.assertTrue(law_refs.law_ref("appeal_right", base))
-        finally:
-            shutil.rmtree(empty, ignore_errors=True)
-            self.addCleanup(law_refs.load_base, data_dir=None, reload=True)
+    def test_docs_describe_the_file_not_the_snapshot(self):
+        readme = _src("README.md")
+        self.assertIn("Memphis.enc", readme)
+        self.assertIn("Memphis.pdf", readme)
+        self.assertIn("selected_prompt", readme)
+        self.assertNotIn("Куда класть снимок базы", readme)
+        notes = (ROOT / "ИСПРАВЛЕНИЯ_v74.md").read_text(encoding="utf-8")
+        for mark in ("Memphis.enc", "Memphis.pdf", "selected_prompt",
+                     "request_anchor", "node_basis", "data/law_base"):
+            self.assertIn(mark, notes, mark)
+        questions = (REPO / "ВОПРОСЫ_актуальность_законодательной_базы.md"
+                     ).read_text(encoding="utf-8")
+        self.assertIn("Memphis.enc", questions)
+        self.assertIn("выбранный промт", questions)
 
 
 # --------------------------------------------------------------------------- #
-#  8. Отметки выпуска в ЭТОЙ папке: 2.30.0 / `universal-embedded-v74`
+#  9. Отметки выпуска в ЭТОЙ папке: 2.30.0 / `universal-embedded-v74`
 # --------------------------------------------------------------------------- #
 
 class ReleaseV74Tests(unittest.TestCase):
@@ -868,14 +1040,14 @@ class ReleaseV74Tests(unittest.TestCase):
         self.assertIn("**v74**", readme)
         self.assertLess(readme.index("**v74**"), readme.index("**v73**"))
         self.assertIn("law_refs", readme)
-        self.assertIn("Законодательная база.7z", readme)
         self.assertIn("TestLegalUniversal_v74_полная_версия.tar.gz", readme)
 
     def test_changelog_describes_the_release(self):
         notes = (ROOT / "ИСПРАВЛЕНИЯ_v74.md").read_text(encoding="utf-8")
-        for mark in ("2.30.0", "law_refs", "data/law_base", "data_roots", "Законодательная "
-                     "база.7z", "пункт 6 главы III", "статьи 10.2 Устава",
-                     "частями 1 и 2 статьи 36", "Ran 1767"):
+        for mark in ("2.30.0", "law_refs", "Memphis.enc", "Memphis.pdf",
+                     "пункт 6 главы III", "статьи 10.2 Устава",
+                     "частями 1 и 2 статьи 36", f"Ran {TOTAL_TESTS}",
+                     "Законодательная база.7z"):
             self.assertIn(mark, notes, mark)
 
     def test_previous_release_notes_are_untouched(self):
@@ -889,11 +1061,11 @@ class ReleaseV74Tests(unittest.TestCase):
         text = (prompts / "promt 1.44.txt").read_text(encoding="utf-8")
         self.assertIn("Версия промта: 1.44.", text)
 
-    def test_reestr_folder_still_holds_one_act(self):
-        """`data/reestr/` не тронута: её читает `default_regulation_path`."""
-        folder = ROOT / "data" / "reestr"
-        self.assertTrue(folder.is_dir())
-        self.assertEqual(len(list(folder.glob("*.json"))), 1)
+    def test_previous_releases_have_no_v74_changes(self):
+        for name in ("TestLegalUniversal_v73", "TestLegalUniversal_v72"):
+            folder = REPO / name
+            self.assertTrue(folder.is_dir(), name)
+            self.assertFalse((folder / "law_refs.py").exists(), name)
 
 
 if __name__ == "__main__":
