@@ -102,7 +102,7 @@ SAMPLE = "tests/samples_v77/chips_udalit.json"
 
 #: Сколько тестов прогоняется по всей папке выпуска v77. Пинится в
 #: `ИСПРАВЛЕНИЯ_v77.md` строкой «Ran 1979» — меняем вместе с документацией.
-TOTAL_TESTS = 1980
+TOTAL_TESTS = 1981
 
 
 # --------------------------------------------------------------------------- #
@@ -396,8 +396,13 @@ class JsProbeTests(unittest.TestCase):
 
     def test_both_prefix_and_suffix_are_stripped(self):
         self.assertIn(r"(Удалить|Убрать|Remove|Delete)", self.js)
-        self.assertIn(r"/^\s*(Удалить|Убрать|Remove|Delete)\s+(файл\s+)?/i",
+        self.assertIn(r"/^\s*(Удалить|Убрать|Remove|Delete)\s+(файл|file\s)?\s*/i",
                       self.js)
+
+    def test_english_word_file_is_stripped_too(self):
+        # «Delete file Шаблон.txt» — служебное слово с английским «file»:
+        # срез обязателен и здесь, иначе имя останется «file Шаблон.txt».
+        self.assertIn("(файл|file", self.js)
         self.assertIn(r"/\s+(Удалить|Убрать|Remove|Delete)\s*$/i", self.js)
 
     def test_strip_happens_before_the_length_cut(self):

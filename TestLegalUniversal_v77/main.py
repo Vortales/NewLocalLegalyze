@@ -1018,7 +1018,7 @@ for (const chip of (chips.length ? chips : all)) {
         // отвечал `incomplete` — заявка уточнения 2.1-2 не ушла вовсе
         // (`pending_send.json`: state=failed, fail_reason=button-timeout).
         // Служебное слово срезаем здесь и в `upload_gate.clean_chip_name`.
-        fname = fname.replace(/^\s*(Удалить|Убрать|Remove|Delete)\s+(файл\s+)?/i, '')
+        fname = fname.replace(/^\s*(Удалить|Убрать|Remove|Delete)\s+(файл|file\s)?\s*/i, '')
                      .replace(/\s+(Удалить|Убрать|Remove|Delete)\s*$/i, '')
                      .replace(/\s+/g, ' ').trim();
         fname = fname.slice(0, 160);
