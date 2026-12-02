@@ -48,7 +48,15 @@
 7. заявки в чат: памятки этапов, заявка проверки обращения, заявки узлов,
    исходы цепочки, форма обращения — и что заявка не читается как ответ ИИ;
 8. папка выпуска: снимка базы нет ни в ней, ни в git, ни в архиве;
-9. отметки выпуска 2.30.0 / `universal-embedded-v74` и документация.
+9. отметки выпуска 2.30.0 / `universal-embedded-v74` и документация;
+10. инструкция 1.45: три слоя файла промта, приоритет слоя 3 по существу и по
+    формату, номера прежних редакций оставлены как примеры и помечены.
+
+Файл промта собран из трёх слоёв (сведение пользователя от 02.12.2026):
+1 — инструкция (`promt 1.XX.txt`), 2 — правила проекта («ОБЩИЕ ПРАВИЛА»),
+3 — законодательная база («ЗАКОНОДАТЕЛЬНАЯ БАЗА»). Слои 2 и 3 динамические,
+слой 1 может не обновляться месяцами, поэтому инструкция должна быть
+универсальной: реквизит нормы ИИ берёт из слоя 3 и в его же формате.
 """
 
 from __future__ import annotations
@@ -78,7 +86,7 @@ import postanovlenie_prokuror_data as gdata   # noqa: E402
 
 #: Сколько тестов прогоняется по всей папке выпуска. Пинится в
 #: `ИСПРАВЛЕНИЯ_v74.md` строкой «Ran NNNN» — меняем вместе с документацией.
-TOTAL_TESTS = 1786
+TOTAL_TESTS = 1796
 
 
 def _src(name: str) -> str:
@@ -837,7 +845,7 @@ class IntakeRequestTests(_PromptConfigMixin, unittest.TestCase):
     def test_request_fits_the_length_limit(self):
         limit = pdata._INTAKE_REQUEST_LIMIT
         self.assertEqual(limit, 6000)
-        self.assertEqual(len(self.text), 4609,
+        self.assertEqual(len(self.text), 4828,
                          "длина заявки пинится в ИСПРАВЛЕНИЯ_v74.md")
         self.assertLessEqual(len(self.text), limit)
 
@@ -1066,6 +1074,110 @@ class ReleaseV74Tests(unittest.TestCase):
             folder = REPO / name
             self.assertTrue(folder.is_dir(), name)
             self.assertFalse((folder / "law_refs.py").exists(), name)
+
+
+# --------------------------------------------------------------------------- #
+#  10. Промт 1.45: три слоя файла промта и статус примеров в инструкции
+# --------------------------------------------------------------------------- #
+
+PROMPTS = REPO / "Для новой версии" / "Текущий промт"
+
+#: Пометка, которая обязана стоять в каждой строке инструкции, называющей
+#: номер прежней редакции Регламента. Сами номера оставлены как примеры
+#: формата (решение пользователя), но без пометки ИИ печатал номер, которого
+#: в действующем файле нет, — так v73 печатал «статьями 11–14» и «статьи 27–28».
+STALE_EXAMPLE_MARK = re.compile(
+    r"пример\w* прежней редакции|базе файла|базы файла|действующим Регламентом")
+
+
+class Prompt145Tests(unittest.TestCase):
+    """Инструкция 1.45: источник норм — файл, а примеры в ней задают формат.
+
+    Файл промта собирает скрипт пользователя из трёх слоёв: 1 — инструкция
+    (`promt 1.XX.txt`), 2 — правила проекта (раздел «ОБЩИЕ ПРАВИЛА»),
+    3 — законодательная база (раздел «ЗАКОНОДАТЕЛЬНАЯ БАЗА»). Слои 2 и 3
+    динамические: их обновляют игроки, а слой 1 может не меняться месяцами,
+    поэтому инструкция обязана быть универсальной — любой названный в ней
+    реквизит есть пример формата, а источник нормы и её формат — слой 3 (по
+    вопросам правил проекта — слой 2). Прямая речь пользователя: «приоритет
+    формата всегда за 3 и 2 слоем, если формат примера инструкции отличается
+    от формата 3 и 2 слоя, действовать в рамках формата 3 и 2 слоя».
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.new = (PROMPTS / "promt 1.45.txt").read_text(encoding="utf-8")
+        cls.old = (PROMPTS / "promt 1.44.txt").read_text(encoding="utf-8")
+
+    def test_new_prompt_is_a_separate_file(self):
+        """1.44 не правится: новая редакция инструкции — отдельный файл."""
+        self.assertTrue((PROMPTS / "promt 1.45.txt").is_file())
+        self.assertIn("Версия промта: 1.45.", self.new)
+        self.assertIn("Версия промта: 1.44.", self.old)
+        self.assertNotIn("Версия промта: 1.45.", self.old)
+        self.assertNotIn("СТРУКТУРА ФАЙЛА: ТРИ СЛОЯ", self.old)
+        self.assertNotIn("пример прежней редакции", self.old)
+
+    def test_new_prompt_describes_the_three_layers(self):
+        for mark in ("СТРУКТУРА ФАЙЛА: ТРИ СЛОЯ", "СЛОЙ 1", "СЛОЙ 2",
+                     "СЛОЙ 3", "«ОБЩИЕ ПРАВИЛА»", "«ЗАКОНОДАТЕЛЬНАЯ БАЗА»",
+                     "ДИНАМИЧЕСКИЕ ДАННЫЕ", "СТАТИЧЕСКАЯ ИНСТРУКЦИЯ"):
+            self.assertIn(mark, self.new, mark)
+
+    def test_new_prompt_sets_both_priorities(self):
+        for mark in ("ПРИОРИТЕТ ПО СУЩЕСТВУ", "ПРИОРИТЕТ ПО ФОРМАТУ",
+                     "ПРИМЕР ФОРМАТА, а не источник нормы",
+                     "действуй В ФОРМАТЕ СЛОЯ 3/2"):
+            self.assertIn(mark, self.new, mark)
+
+    def test_stale_numbers_are_kept_but_marked(self):
+        for mark in ("статья 12 Регламента", "статья 23 Регламента",
+                     "статья 16 Регламента", "статьи 27–28 Регламента",
+                     "статей 5, 7, 14, 16, 18, 25", "статья 19"):
+            self.assertIn(mark, self.new, mark)
+        for line in self.new.split("\n"):
+            if "Регламент" in line and re.search(r"стать\w*\s+[\d–-]", line):
+                self.assertRegex(line, STALE_EXAMPLE_MARK, line[:90])
+
+    def test_service_lines_of_the_answer_are_untouched(self):
+        """Формат ответа — контракт с парсерами клиента, его не меняли."""
+        for mark in ("===ПРОВЕРКА ОБРАЩЕНИЯ===", "Состояние:", "Основание:",
+                     "Вид решения:", "Что проверить:", "===КОНЕЦ ПРОВЕРКИ===",
+                     "===КОНЕЦ ОТВЕТА==="):
+            self.assertEqual(self.old.count(mark), self.new.count(mark), mark)
+
+    def test_basis_line_follows_the_format_of_the_file(self):
+        self.assertIn("Основание: реквизит нормы из базы файла", self.new)
+        self.assertIn("глава и пункт", self.new)
+        self.assertNotIn("Основание: статья, часть и пункт Регламента",
+                         self.new)
+
+    def test_structure_grew_only_by_the_new_point(self):
+        old_lines, new_lines = self.old.split("\n"), self.new.split("\n")
+        self.assertEqual(len(new_lines) - len(old_lines), 8)
+        head = re.compile(r"^\[(\d+)\.", re.M)
+        self.assertEqual(head.findall(self.old), head.findall(self.new))
+
+    def test_appeal_deadline_is_taken_from_the_file(self):
+        """Срок обжалования задаёт процессуальный кодекс, а не пример 72 часа."""
+        line = [one for one in self.new.split("\n")
+                if one.startswith("5) ОБЖАЛОВАНИЕ")][0]
+        self.assertIn("срок из базы файла", line)
+        self.assertIn("процессуальный кодекс", line)
+
+    def test_client_note_explains_the_instruction_lag(self):
+        note = law_refs.law_source_note()
+        for mark in ("Файл собран из трёх слоёв", "примеры формата",
+                     "в её формате"):
+            self.assertIn(mark, note, mark)
+        self.assertNotIn("примеры формата", law_refs.law_source_note(True))
+
+    def test_client_docstring_documents_the_layers(self):
+        src = _src("law_refs.py")
+        for mark in ("Три слоя файла промта", "«ОБЩИЕ ПРАВИЛА»",
+                     "«ЗАКОНОДАТЕЛЬНАЯ БАЗА»", "84 461", "19 актов",
+                     "52 акта", "Memphis.enc"):
+            self.assertIn(mark, src, mark)
 
 
 if __name__ == "__main__":
