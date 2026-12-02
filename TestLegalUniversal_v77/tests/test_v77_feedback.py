@@ -587,6 +587,41 @@ class FailReasonTests(unittest.TestCase):
         self.assertEqual(_ast_literal(_src(MAIN), "SEND_FAIL_FALLBACK"),
                          "чат не принял заявку")
 
+        # Страховка: словарь обязан покрывать ВСЕ поводы, которые код реально
+        # передаёт в `_pending_send_finish(STATE_FAILED, ...)` и в
+        # `_reload_for_upload_retry`, — иначе прокурор получит запасной текст
+        # без причины (ровно та жалоба, с которой начался выпуск). Поводы
+        # собираются по AST: аргументы `reason=` у вызовов и значения по
+        # умолчанию самих функций. Пустое значение по умолчанию
+        # `_pending_send_finish(..., reason="")` причиной не считается — на него
+        # как раз и рассчитан запасной текст.
+        source = _src(MAIN)
+        found = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and isinstance(node.func,
+                                                         ast.Attribute):
+                if node.func.attr not in ("_reload_for_upload_retry",
+                                          "_pending_send_finish"):
+                    continue
+                for kw in node.keywords:
+                    if kw.arg == "reason" and isinstance(kw.value,
+                                                         ast.Constant):
+                        value = str(kw.value.value)
+                        if value:
+                            found.add(value)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and node.name in ("_reload_for_upload_retry",
+                                      "_pending_send_finish"):
+                names = [a.arg for a in node.args.args]
+                tail = names[len(names) - len(node.args.defaults):]
+                for name, value in zip(tail, node.args.defaults):
+                    if name == "reason" and isinstance(value, ast.Constant):
+                        if str(value.value):
+                            found.add(str(value.value))
+        self.assertTrue(found, "поводы отказа не нашлись — проверка устарела")
+        self.assertEqual(sorted(found), sorted(reasons),
+                         f"без текста остались: {sorted(found - set(reasons))}")
+
     def test_status_message_names_the_request_and_the_action(self):
         body = _method(_src(MAIN), "_pending_send_finish")
         self.assertIn('why = SEND_FAIL_REASONS.get(str(reason or ""),', body)
