@@ -41,6 +41,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent
@@ -689,6 +690,10 @@ class LawBaseFolderTests(unittest.TestCase):
         readme = _src("README.md")
         self.assertIn("data/law_base/", readme)
         self.assertIn("Memphis.enc", readme)
+        self.assertIn("рядом с exe", readme)
+        notes = (ROOT / "ИСПРАВЛЕНИЯ_v74.md").read_text(encoding="utf-8")
+        self.assertIn("data_roots", notes)
+        self.assertIn("%APPDATA%", notes)
 
     def test_archive_does_not_carry_the_snapshot(self):
         archive = ROOT / "TestLegalUniversal_v74_полная_версия.tar.gz"
@@ -728,6 +733,118 @@ class LawBaseFolderTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+#  7.1. Где клиент ищет снимок: рядом с exe, а не только внутри сборки
+# --------------------------------------------------------------------------- #
+
+class SnapshotLocationTests(unittest.TestCase):
+    """Папку базы пользователь кладёт рядом с программой — клиент обязан её
+    найти и в исходниках, и в собранном exe (порядок корней как в
+    `main._program_dir()`, v35)."""
+
+    ACT = "Регламент подачи обращений"
+
+    def _snapshot(self, folder: Path, points: int = 3) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        texts = ["Если законом не установлен отдельный порядок, отказ "
+                 "допускается, когда нельзя установить заявителя.",
+                 "Отказ должен содержать причину, основание и порядок "
+                 "обжалования, а также мотивировку решения.",
+                 "Решения, действия и бездействие ОГП можно обжаловать "
+                 "уполномоченному прокурору или в суд."]
+        blocks = [{"type": "paragraph", "text": "Глава III. Отказ и результаты"}]
+        blocks += [{"type": "list_item", "text": text}
+                   for text in texts[:points]]
+        act = {"format": "ultiparser-topic/1",
+               "title": self.ACT + " в Офис Генерального прокурора",
+               "parsed_at": "2026-11-30 13:44:24",
+               "posts": [{"n": 1, "text": " ".join(texts[:points]),
+                          "blocks": blocks}]}
+        (folder / (self.ACT + ".json")).write_text(
+            json.dumps(act, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        # кэш снимка возвращаем на настоящий: тесты не должны оставлять за
+        # собой временную базу
+        self.addCleanup(law_refs.load_base, reload=True)
+
+    def test_module_folder_and_app_dir_are_roots(self):
+        import config
+        roots = [Path(root) for root in law_refs.data_roots()]
+        self.assertIn(Path(law_refs.__file__).resolve().parent, roots)
+        self.assertEqual(roots[-1], Path(config.APP_DIR))
+
+    def test_exe_folder_is_the_first_root_when_compiled(self):
+        program = Path(tempfile.mkdtemp())
+        try:
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                    mock.patch.object(sys, "executable",
+                                      str(program / "Legalyze.exe")):
+                roots = [Path(root) for root in law_refs.data_roots()]
+            self.assertEqual(roots[0], program)
+        finally:
+            shutil.rmtree(program, ignore_errors=True)
+
+    def test_snapshot_next_to_the_exe_is_used(self):
+        """Снимок рядом с exe выигрывает у копии внутри сборки."""
+        program = Path(tempfile.mkdtemp())
+        bundle = Path(tempfile.mkdtemp())
+        try:
+            self._snapshot(program / "data" / "law_base", points=3)
+            self._snapshot(bundle / "data" / "law_base", points=2)
+            found, paths, searched = law_refs.find_law_folder(
+                roots=(program, bundle))
+            self.assertEqual(found, program / "data" / "law_base")
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(searched[0],
+                             str(program / "data" / "law_base"))
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                    mock.patch.object(sys, "executable",
+                                      str(program / "Legalyze.exe")), \
+                    mock.patch("config.RESOURCE_DIR", bundle):
+                base = law_refs.load_base(reload=True)
+                self.assertEqual(base.count, 1)
+                self.assertEqual(Path(base.folder).parent.parent, program)
+                # три пункта в главе → обжалование это пункт 3
+                self.assertTrue(
+                    law_refs.law_ref("reglament_appeal", base)
+                    .startswith("пункт 3 главы III"),
+                    law_refs.law_ref("reglament_appeal", base))
+        finally:
+            shutil.rmtree(program, ignore_errors=True)
+            shutil.rmtree(bundle, ignore_errors=True)
+
+    def test_reestr_is_used_when_law_base_is_absent(self):
+        program = Path(tempfile.mkdtemp())
+        try:
+            self._snapshot(program / "data" / "reestr", points=2)
+            found, paths, searched = law_refs.find_law_folder(roots=(program,))
+            self.assertEqual(found, program / "data" / "reestr")
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(len(searched), 2, searched)
+        finally:
+            shutil.rmtree(program, ignore_errors=True)
+
+    def test_missing_snapshot_reports_where_it_looked(self):
+        empty = Path(tempfile.mkdtemp())
+        try:
+            found, paths, searched = law_refs.find_law_folder(roots=(empty,))
+            self.assertIsNone(found)
+            self.assertEqual(paths, [])
+            self.assertEqual(searched, (str(empty / "data" / "law_base"),
+                                        str(empty / "data" / "reestr")))
+            base = law_refs.load_base(data_dir=empty, reload=True)
+            self.assertFalse(base)
+            status = law_refs.base_status(base)
+            self.assertFalse(status["found"])
+            self.assertEqual(len(status["searched"]), 2)
+            # печать при этом не ломается — запасные строки
+            self.assertTrue(law_refs.law_ref("appeal_right", base))
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+            self.addCleanup(law_refs.load_base, data_dir=None, reload=True)
+
+
+# --------------------------------------------------------------------------- #
 #  8. Отметки выпуска в ЭТОЙ папке: 2.30.0 / `universal-embedded-v74`
 # --------------------------------------------------------------------------- #
 
@@ -756,9 +873,9 @@ class ReleaseV74Tests(unittest.TestCase):
 
     def test_changelog_describes_the_release(self):
         notes = (ROOT / "ИСПРАВЛЕНИЯ_v74.md").read_text(encoding="utf-8")
-        for mark in ("2.30.0", "law_refs", "data/law_base", "Законодательная "
+        for mark in ("2.30.0", "law_refs", "data/law_base", "data_roots", "Законодательная "
                      "база.7z", "пункт 6 главы III", "статьи 10.2 Устава",
-                     "частями 1 и 2 статьи 36", "Ran 1762"):
+                     "частями 1 и 2 статьи 36", "Ran 1767"):
             self.assertIn(mark, notes, mark)
 
     def test_previous_release_notes_are_untouched(self):

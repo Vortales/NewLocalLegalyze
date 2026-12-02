@@ -77,6 +77,67 @@ except Exception:                       # pragma: no cover - защита имп
 LAW_BASE_DIRS = ("law_base", "reestr")
 
 
+def data_roots() -> tuple:
+    """Корни, в которых может лежать `data/` со снимком базы (порядок важен).
+
+    Папка exe → ресурсы сборки → папка модуля → постоянная папка приложения
+    (`%APPDATA%/Legalyze`). Тот же порядок, что в `main._program_dir()` (v35):
+    в сборке Nuitka `__file__` указывает внутрь `Legalyze.dist` или во
+    временную папку распаковки, а пользователь кладёт снимок базы рядом с exe
+    — вместе с `Memphis.enc`. Без перебора корней в собранной программе
+    находилась бы только копия, уехавшая внутрь сборки, то есть клиент всегда
+    печатал бы запасные строки.
+    """
+    roots = []
+    try:
+        import sys
+        if getattr(sys, "frozen", False) or "__compiled__" in globals():
+            roots.append(Path(sys.executable).resolve().parent)
+    except Exception:                       # pragma: no cover - защита
+        pass
+    try:
+        import config
+        roots.append(Path(config.RESOURCE_DIR))
+    except Exception:                       # pragma: no cover - защита
+        pass
+    roots.append(Path(__file__).resolve().parent)
+    try:
+        import config
+        roots.append(Path(config.APP_DIR))
+    except Exception:                       # pragma: no cover - защита
+        pass
+    seen, unique = set(), []
+    for root in roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return tuple(unique)
+
+
+def find_law_folder(roots=None) -> tuple:
+    """Первая непустая папка снимка: `(folder, paths, searched)`.
+
+    `searched` — какие корни и подпапки проверены (для диагностики и для
+    ответа «куда же класть базу», если клиент её не нашёл).
+    """
+    searched = []
+    for root in (roots if roots is not None else data_roots()):
+        base_root = Path(root) / "data"
+        for name in LAW_BASE_DIRS:
+            candidate = base_root / name
+            searched.append(str(candidate))
+            try:
+                if not candidate.is_dir():
+                    continue
+                found = sorted(candidate.glob("*.json"))
+            except Exception:               # pragma: no cover - защита
+                continue
+            if found:
+                return candidate, found, tuple(searched)
+    return None, [], tuple(searched)
+
+
 # --------------------------------------------------------------------------- #
 #  Политика для актов, где номеров нет вовсе
 # --------------------------------------------------------------------------- #
@@ -422,9 +483,12 @@ class LawBase:
     разбора всего текста.
     """
 
-    def __init__(self, paths=(), folder=None):
+    def __init__(self, paths=(), folder=None, searched=()):
         self.paths = [Path(item) for item in paths]
         self.folder = folder
+        #: Какие папки проверены перед тем, как снимок найден (или не найден):
+        #: ответ на «куда же класть базу», если клиент её не видит.
+        self.searched = tuple(str(item) for item in searched)
         self._acts: dict = {}
         self._parsed_at = ""
 
@@ -493,17 +557,20 @@ def load_base(data_dir=None, reload: bool = False) -> LawBase:
     key = str(data_dir or "")
     if not reload and key in _CACHE:
         return _CACHE[key]
-    root = Path(data_dir) if data_dir else Path(__file__).resolve().parent / "data"
-    paths, folder = [], None
-    for name in LAW_BASE_DIRS:
-        candidate = Path(root) / name
-        if not candidate.is_dir():
-            continue
-        found = sorted(candidate.glob("*.json"))
-        if found:
-            paths, folder = found, candidate
-            break
-    base = LawBase(paths, folder)
+    if data_dir:
+        # тесты и ручной вызов: `data_dir` — сам каталог `data`
+        folder, paths = None, []
+        for name in LAW_BASE_DIRS:
+            candidate = Path(data_dir) / name
+            if candidate.is_dir():
+                found = sorted(candidate.glob("*.json"))
+                if found:
+                    folder, paths = candidate, found
+                    break
+        searched = tuple(str(Path(data_dir) / name) for name in LAW_BASE_DIRS)
+    else:
+        folder, paths, searched = find_law_folder()
+    base = LawBase(paths, folder, searched)
     _CACHE[key] = base
     if diag is not None:
         try:
@@ -512,8 +579,8 @@ def load_base(data_dir=None, reload: bool = False) -> LawBase:
                            folder=str(folder or "")[-80:],
                            parsed_at=base.parsed_at)
             else:
-                diag.event("law.base.missing", root=str(root)[-120:],
-                           dirs=",".join(LAW_BASE_DIRS))
+                diag.event("law.base.missing", dirs=",".join(LAW_BASE_DIRS),
+                           searched="|".join(searched)[-400:])
         except Exception:
             pass
     return base
@@ -1825,7 +1892,8 @@ def base_status(base: LawBase | None = None) -> dict:
     base = base if base is not None else load_base()
     return {"acts": base.count, "parsed_at": base.parsed_at,
             "folder": str(base.folder or ""), "policy": NO_NUMBERING_POLICY,
-            "refs": len(LAW_REFS)}
+            "refs": len(LAW_REFS), "found": bool(base),
+            "searched": list(base.searched)}
 
 
 def missing_refs(base: LawBase | None = None) -> list:
