@@ -54,10 +54,13 @@ python -m nuitka --mode=standalone --msvc=latest --lto=yes --enable-plugin=pyqt6
 
 * --include-data-dir=data=data  ВМЕСТО отдельных --include-data-files.
   Раньше копировались только DejaVuSans.ttf и лицензия: в сборке НЕ было
-  data\gerb_lscsd.png, data\stamp_lscsd.png, data\fonts\*.ttf и
-  data\reestr\*.json. В exe это значит: нет герба и печати в постановлении,
-  нет рукописной подписи, и проверка постановления по уставу не работает
-  (устав не найден). Теперь едет вся папка data целиком.
+  data\gerb_lscsd.png, data\stamp_lscsd.png, data\fonts\*.ttf и снимка
+  устава. В exe это значит: нет герба и печати в постановлении и нет
+  рукописной подписи. Теперь едет вся папка data целиком.
+  Примечание v78: снимок устава (папка data\reestr) из продукта УДАЛЁН —
+  уставы ведомств лежат в слое 3 файла базы (Memphis.enc -> Memphis.pdf),
+  который прикладывается к заявке, а норму по нему называет ИИ. В папке data
+  теперь шрифты, гербы и печати трёх ведомств (LSCSD, LSPD, ОГП).
 
 * --include-package=urllib3 и --include-package=PIL — используются
   неявно (requests/Pillow), чтобы не зависеть от анализа импортов.
