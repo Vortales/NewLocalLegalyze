@@ -92,7 +92,7 @@ PREV_TESTS = "test_v78_feedback.py"
 
 #: Сколько тестов прогоняется по всей папке выпуска v79. В v78 было 2084;
 #: пинится в `ИСПРАВЛЕНИЯ_v79.md` и в README строкой «Ran NNNN».
-TOTAL_TESTS = 2216
+TOTAL_TESTS = 2218
 
 
 def _src(name: str) -> str:
@@ -443,6 +443,20 @@ class MismatchGuardTests(unittest.TestCase):
         self.assertNotIn("write_text", guard)
         self.assertNotIn("render_document", guard)
         self.assertNotIn("save_ai_answer", guard)
+
+    def test_guard_does_not_touch_the_deadlines(self):
+        """Решение `keep_as_is`: дедлайны окна ожидания НЕ продлеваются.
+
+        Пользователю предложены были «продлевать при каждом расхождении» и
+        «продлевать только мягкий дедлайн»; выбран вариант «оставить как есть»:
+        `_doc_watch_hard` (+900 с) — страховка от бесконечного ожидания в чате,
+        а при оборванном ожидании прокурор формирует документ заново. Страж
+        поэтому ничего не останавливает и не перезаписывает.
+        """
+        guard = self._guard()
+        self.assertNotIn("_doc_watch_deadline", guard)
+        self.assertNotIn("_doc_watch_hard", guard)
+        self.assertNotIn("time.time()", guard)
 
     def test_guard_runs_before_the_handled_mark(self):
         """До `_doc_handled_text`: иначе чужой текст считался бы обработанным."""
@@ -1137,7 +1151,8 @@ class ReleaseV79Tests(unittest.TestCase):
                      "2.35.0", "universal-embedded-v79",
                      "block_and_wait", "keep_strict", "same_as_stage",
                      "as_prosecutor", "show_dialog", "iad_240", "on_global",
-                     "both_explicit", "answer_mismatch", "stamp_geometry",
+                     "both_explicit", "keep_as_is", "answer_mismatch",
+                     "stamp_geometry",
                      "legal_polish", "LSPD-IAD-1", "Куратор отдела",
                      f"Ran {TOTAL_TESTS}"):
             self.assertIn(mark, text, f"в {CHANGELOG} нет отметки {mark!r}")
@@ -1157,8 +1172,16 @@ class ReleaseV79Tests(unittest.TestCase):
     def test_audit_records_the_rejected_alternatives(self):
         text = (REPO / AUDIT).read_text(encoding="utf-8")
         self.assertIn("v79", text)
-        for mark in ("block_and_wait", "keep_strict", "iad_240", "on_global"):
+        for mark in ("block_and_wait", "keep_strict", "iad_240", "on_global",
+                     "keep_as_is"):
             self.assertIn(mark, text)
+
+    def test_audit_records_the_deadline_decision(self):
+        """Отклонённая альтернатива `keep_as_is` — записью 15.8 аудита."""
+        text = (REPO / AUDIT).read_text(encoding="utf-8")
+        self.assertIn("### 15.8 Продлевать дедлайны ожидания", text)
+        self.assertIn("_doc_watch_hard", text)
+        self.assertIn("ОТКЛОНЕНО", text)
 
     def test_previous_release_marks_are_frozen(self):
         """Тесты и документ v78 остались на 2.34.0 и архиве v78."""
