@@ -38,6 +38,8 @@ v78: раздел «VI. МАТЕРИАЛЫ ДЕЛА» клиент ДОПОЛН�
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import re
 from datetime import datetime
@@ -48,6 +50,27 @@ import doc_render as render
 #: Границы блока дела в ответе ИИ (как `===УТОЧНЕНИЕ ЭТАПА===` у уточнения).
 DOSSIER_START = "===ДЕЛО==="
 DOSSIER_END = "===КОНЕЦ ДЕЛА==="
+
+#: v80 (пункт 3, решение `hybrid`): новый раздел «Дела» — статьи обвинения.
+#: Римской цифры у него нет: наш каркас I–VI сохраняется, а раздел стоит
+#: перед «VI. МАТЕРИАЛЫ ДЕЛА», как в образце `DJR-011226-TK-11`.
+CHARGES_KEY = "charges"
+CHARGES_TITLE = "СТАТЬИ ОБВИНЕНИЯ"
+CHARGES_LABEL = "СТАТЬИ ОБВИНЕНИЯ:"
+
+#: v80 (решение `ai_decides`): нужно ли «Дело», говорит ИИ в ответе последнего
+#: постановления — строкой-признаком, а не догадкой клиента.
+NEED_MARKER = "ИТОГОВОЕ ДЕЛО:"
+NEED_YES = ("нужно", "требуется", "да", "сформировать", "необходимо")
+NEED_NO = ("не нужно", "не требуется", "нет", "не формировать")
+
+#: Порог объёма материалов цепочки, выше которого «Дело» делится на части
+#: (v80, решение `fixed_parts_by_size`). Части — разделами, а не страницами.
+PART_THRESHOLD = 12000
+
+#: Форма после предлога «по» в заголовке заявки «Дела» (v80): их ровно две,
+#: склонять на месте не нужно. Ключ — режим окна (`gov_modes.normalize`).
+REQUEST_CASE_DATIVE: dict = {"review": "ОБРАЩЕНИЮ", "decree": "ПОСТАНОВЛЕНИЮ"}
 
 #: Порядок разделов ответа ИИ: метка → ключ поля.
 SECTIONS: tuple = (
@@ -60,6 +83,8 @@ SECTIONS: tuple = (
     ("III. ХОД РАССЛЕДОВАНИЯ:", "course"),
     ("IV. ПРАВОВАЯ ОЦЕНКА ДЕЙСТВИЙ:", "legal"),
     ("V. ОБВИНИТЕЛЬНОЕ ЗАКЛЮЧЕНИЕ:", "indictment"),
+    # v80 (решение `hybrid`): статья, часть, текст нормы и наказание.
+    (CHARGES_LABEL, CHARGES_KEY),
     ("VI. МАТЕРИАЛЫ ДЕЛА:", "materials"),
     ("Разработал:", "author"),
 )
@@ -67,7 +92,7 @@ SECTIONS: tuple = (
 #: Поля, которые приходят ОТ ИИ (пишутся в дело как есть, без пересчёта).
 SECTION_KEYS: tuple = ("number", "directed", "date", "defendants", "general",
                        "preamble", "course", "legal", "indictment",
-                       "materials", "author", "materials_links")
+                       CHARGES_KEY, "materials", "author", "materials_links")
 
 #: Разделы образца, без которых дело неполное (I–V).
 REQUIRED_SECTIONS: tuple = ("general", "preamble", "course", "legal",
@@ -80,8 +105,24 @@ SECTION_TITLES: dict = {
     "course": "III. ХОД РАССЛЕДОВАНИЯ",
     "legal": "IV. ПРАВОВАЯ ОЦЕНКА ДЕЙСТВИЙ",
     "indictment": "V. ОБВИНИТЕЛЬНОЕ ЗАКЛЮЧЕНИЕ",
+    CHARGES_KEY: CHARGES_TITLE,
     "materials": "VI. МАТЕРИАЛЫ ДЕЛА",
 }
+
+#: Порядок печати разделов в PNG и в HTML (v80): наш каркас I–V, затем
+#: «СТАТЬИ ОБВИНЕНИЯ», затем «VI. МАТЕРИАЛЫ ДЕЛА».
+SECTION_ORDER: tuple = ("general", "preamble", "course", "legal", "indictment",
+                        CHARGES_KEY)
+
+#: v80 (пункт 3, решение `ai_gives`): ИИ присылает пару «текст-якорь + адрес»
+#: маркером `[[текст-якорь|https://…]]`, а клиент подставляет её в текст. Так
+#: ссылка стоит ВНУТРИ текста (и в «Материалах дела» тоже), а не голым адресом.
+PAIR_START = "[["
+PAIR_END = "]]"
+PAIR_SEP = "|"
+LINK_PAIR_RE = re.compile(
+    r"\[\[\s*([^|\[\]]+?)\s*\|\s*(https?://[^\s\[\]|]+?)\s*\]\]",
+    re.IGNORECASE)
 
 _LINK_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"^DJA-\d{8}[A-ZА-ЯЁ]{1,4}-\d{2}$", re.IGNORECASE)
@@ -96,6 +137,173 @@ def collect_links(*texts: str) -> list:
             if link not in seen:
                 seen.append(link)
     return seen
+
+
+def link_pairs(text) -> list:
+    """Пары «текст-якорь + адрес» из текста: [(якорь, адрес), …] (v80).
+
+    Маркер пары — `[[текст-якорь|https://…]]`. Якорь обязателен: голый адрес
+    внутри маркера смысла не имеет — он и так становится ссылкой.
+    """
+    pairs: list = []
+    for match in LINK_PAIR_RE.finditer(str(text or "")):
+        anchor = str(match.group(1) or "").strip()
+        url = str(match.group(2) or "").strip().rstrip(".,;:")
+        if anchor and url and (anchor, url) not in pairs:
+            pairs.append((anchor, url))
+    return pairs
+
+
+def _bare_urls(text: str) -> list:
+    """Куски текста без маркеров: голый адрес становится своим якорем."""
+    out: list = []
+    cursor = 0
+    for match in _LINK_RE.finditer(str(text or "")):
+        if match.start() > cursor:
+            out.append((text[cursor:match.start()], None))
+        link = match.group(0).rstrip(".,;:")
+        out.append((link, link))
+        cursor = match.end()
+    out.append((text[cursor:], None))
+    return out
+
+
+def split_pairs(line: str) -> list:
+    """Строка на куски: [(текст, адрес или None), …] (v80).
+
+    Кусок с адресом — это текст-якорь: в HTML он станет `<a href>`, а в PNG
+    напечатается якорем со сноской. Голые адреса без маркера тоже попадают в
+    список (якорь равен адресу), поэтому прежние ответы ИИ остаются рабочими.
+    """
+    out: list = []
+    cursor = 0
+    text = str(line or "")
+    for match in LINK_PAIR_RE.finditer(text):
+        if match.start() > cursor:
+            out.extend(_bare_urls(text[cursor:match.start()]))
+        out.append((match.group(1).strip(),
+                    match.group(2).strip().rstrip(".,;:")))
+        cursor = match.end()
+    if cursor < len(text):
+        out.extend(_bare_urls(text[cursor:]))
+    return [(chunk, url) for chunk, url in out
+            if str(chunk or "").strip() or url]
+
+
+def inline_html(line: str) -> str:
+    """Строка в HTML: текст экранирован, ссылки — `<a href>` ВНУТРИ текста.
+
+    v80 (пункт 3): «не чистую ссылку, а ссылку в тексте» — подписью ссылки
+    идёт текст-якорь из пары ИИ, адрес остаётся в `href`.
+    """
+    out: list = []
+    for chunk, url in split_pairs(line):
+        if url:
+            out.append(
+                '<a href="' + html.escape(url, quote=True) + '" target="_blank" '
+                'rel="noopener">' + html.escape(str(chunk)) + "</a>")
+        else:
+            out.append(html.escape(str(chunk)))
+    return "".join(out)
+
+
+def inline_plain(line: str, marks: dict) -> str:
+    """Строка для PNG: якорь остаётся в тексте, адрес — сноской `[N]`.
+
+    Бумага не кликается, поэтому полный адрес печатается один раз — в списке
+    сносок после раздела «VI. МАТЕРИАЛЫ ДЕЛА» (`link_notes`) под тем же
+    номером.
+    """
+    out: list = []
+    for chunk, url in split_pairs(line):
+        text = str(chunk or "")
+        if not url:
+            out.append(text)
+            continue
+        # Номер сноски общий для текста и для списка адресов.
+        number = marks.setdefault(url, len(marks) + 1)
+        out.append(text + " [" + str(number) + "]")
+    return "".join(out)
+
+
+def link_notes(marks: dict) -> list:
+    """Строки сносок «[N] адрес» по порядку появления ссылок в тексте (v80)."""
+    rows = sorted(((number, url) for url, number in marks.items()),
+                  key=lambda row: row[0])
+    return ["[" + str(number) + "] " + url for number, url in rows]
+
+
+def dossier_links(fields: dict) -> list:
+    """Все адреса «Дела»: пары в тексте разделов + раздел «Материалы» (v80)."""
+    seen: list = []
+    keys = list(SECTION_ORDER) + ["materials"]
+    for key in keys:
+        for _anchor, url in link_pairs(str((fields or {}).get(key, "") or "")):
+            if url not in seen:
+                seen.append(url)
+    for url in collect_links(str((fields or {}).get("materials", "") or "")):
+        if url not in seen:
+            seen.append(url)
+    return seen
+
+
+#: Короткая строка-подзаголовок из образца: «Объективная сторона:»,
+#: «3.4. Проверка показаний:» (наполнение `CF-IB-1002.pdf`).
+SUBSECTION_MAX = 72
+#: v80: двоеточие на конце обязательно — строка с точкой («Выражена в
+#: превышении полномочий.») это предложение, а не подзаголовок.
+_SUBSECTION_RE = re.compile(
+    r"^(?:\d{1,2}(?:\.\d{1,2})?[).]?\s*)?[A-ZА-ЯЁ][^.:;\n]*:$")
+
+
+def is_subsection(line) -> bool:
+    """Похожа ли строка на подзаголовок раздела, а не на предложение (v80).
+
+    Подзаголовок короткий, начинается с заглавной буквы или с номера пункта
+    образца («3.4.») и заканчивается двоеточием или точкой; признаков
+    предложения (запятая, тире, вторая точка) в нём нет. Так наполнение
+    образца ложится в наш бланк: подразделы печатаются подзаголовками.
+    """
+    text = str(line or "").strip()
+    if not text or len(text) > SUBSECTION_MAX or not text.endswith(":"):
+        return False
+    if not _SUBSECTION_RE.match(text):
+        return False
+    body = re.sub(r"^\d{1,2}(?:\.\d{1,2})?[).]?\s*", "", text).rstrip(":")
+    # Предложение с запятыми, тире или второй точкой — не подзаголовок.
+    if "," in body or "—" in body or "." in body:
+        return False
+    return bool(body)
+
+
+def subsection_title(line) -> str:
+    """Подзаголовок без завершающего двоеточия или точки (v80)."""
+    return str(line or "").strip().rstrip(":.").strip()
+
+
+def dossier_needed_from_answer(text) -> str:
+    """Нужно ли итоговое «Дело» — по ответу ИИ (v80, решение `ai_decides`).
+
+    ИИ печатает строку «ИТОГОВОЕ ДЕЛО: нужно» (или «не нужно») в ответе
+    последнего постановления — при наличии уголовной ответственности или иной
+    необходимости. Пустая строка — признака нет, тогда остаётся прежняя
+    логика (дело собирается после последнего постановления, как в v72–v79).
+    """
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.upper().startswith(NEED_MARKER):
+            continue
+        tail = stripped[len(NEED_MARKER):].strip().lower().rstrip(".!")
+        if not tail:
+            return ""
+        for word in NEED_NO:
+            if tail.startswith(word):
+                return "no"
+        for word in NEED_YES:
+            if word in tail:
+                return "yes"
+        return ""
+    return ""
 
 
 def parse_dossier(text: str) -> dict:
@@ -394,6 +602,82 @@ def check_dossier(fields: dict, case=None) -> list:
     return notes
 
 
+#: Части большого «Дела» (v80, решение `fixed_parts_by_size`): разделы
+#: делятся на три заявки, чтобы ИИ не обрезал текст на длинном деле, а клиент
+#: в конце собирает одно единое «Дело». Служебные строки (номер, адресат,
+#: дата, обвиняемые) идут только в первую часть.
+PART_SECTIONS: tuple = (
+    ("general", "preamble", "course"),
+    ("legal", "indictment", CHARGES_KEY),
+    ("materials", "author"),
+)
+
+#: Заголовки частей в заявке — прокурор видит, что именно запрашивается.
+PART_TITLES: tuple = (
+    "часть 1 из 3: общие сведения, преамбула и ход расследования",
+    "часть 2 из 3: правовая оценка, обвинительное заключение и статьи",
+    "часть 3 из 3: материалы дела и подпись",
+)
+
+
+def case_material_volume(case) -> int:
+    """Объём материалов цепочки в знаках: им меряется деление «Дела» (v80)."""
+    total = 0
+    for text in case_memory_texts(case):
+        total += len(str(text or ""))
+    for link in memory_links(case):
+        total += len(link)
+    return total
+
+
+def parts_for_volume(volume: int) -> int:
+    """Сколько частей у «Дела» такого объёма (v80, `fixed_parts_by_size`)."""
+    if volume <= PART_THRESHOLD:
+        return 1
+    return min(3, 1 + (volume // PART_THRESHOLD))
+
+
+def part_keys(part: int, parts: int) -> tuple:
+    """Ключи разделов запрошенной части (v80)."""
+    if parts <= 1 or part <= 1:
+        return SECTION_ORDER
+    index = min(part - 1, len(PART_SECTIONS) - 1)
+    return PART_SECTIONS[index]
+
+
+def part_title(part: int, parts: int) -> str:
+    """Подпись части для заявки и для статуса (v80)."""
+    if parts <= 1:
+        return ""
+    index = min(max(part, 1), len(PART_TITLES)) - 1
+    return PART_TITLES[index]
+
+
+def merge_dossier_fields(target: dict, extra: dict) -> dict:
+    """Слияние частей «Дела» в одно (v80, `fixed_parts_by_size`).
+
+    Не пустое поле новой части побеждает; «Материалы дела» дополняются
+    строками без дублей, служебные строки (номер, адресат, дата, обвиняемые)
+    берутся из первой части. Ссылки пересчитываются после слияния.
+    """
+    merged = dict(target or {})
+    for key, value in (extra or {}).items():
+        value = str(value or "").strip()
+        if not value or key == "materials_links":
+            continue
+        current = str(merged.get(key, "") or "").strip()
+        if key == "materials" and current:
+            rows = [row.strip() for row in current.split("\n") if row.strip()]
+            for row in (row.strip() for row in value.split("\n") if row.strip()):
+                if row not in rows:
+                    rows.append(row)
+            merged[key] = "\n".join(rows)
+        elif not current or key in SECTION_ORDER:
+            merged[key] = value
+    merged["materials_links"] = collect_links(merged.get("materials", ""))
+    return merged
+
+
 def make_dossier_number(prosecutor: str, when=None, seq: int = 1) -> str:
     """`DJA-<ДДММГГГГ><инициалы>-<NN>`: дата дела и инициалы прокурора.
 
@@ -409,13 +693,19 @@ def make_dossier_number(prosecutor: str, when=None, seq: int = 1) -> str:
     return f"DJA-{moment.strftime('%d%m%Y')}{letters}-{int(seq):02d}"
 
 
-def dossier_request(case, prosecutor: str, number: str = "") -> str:
+def dossier_request(case, prosecutor: str, number: str = "",
+                    part: int = 0, parts: int = 1, mode: str = "") -> str:
     """Заявка на итоговое «Дело»: память дела + дословный образец блока (v72).
 
     v78: номер делопроизводства передаёт клиент (`number`) — он считается
     СКВОЗНОЙ нумерацией по общему журналу дел (решение пользователя
     `global_seq`), а не по истории одного обращения. Если номер не передан,
     заявка считает его сама, как прежде.
+
+    v80 (пункты 3 и 4.1): `mode` — режим окна (`gov_modes`) — в постановлении
+    прокурора дело собирается по описанию ситуации, а не по обращению;
+    `part`/`parts` — части большого дела (`fixed_parts_by_size`): каждая
+    заявка просит свои разделы, номер делопроизводства у частей один.
     """
     stages = []
     for row in getattr(case, "stages", []) or []:
@@ -436,14 +726,27 @@ def dossier_request(case, prosecutor: str, number: str = "") -> str:
                           getattr(case, "own_decision", ""))
     number = str(number or "").strip() or make_dossier_number(
         prosecutor, seq=_next_seq(case))
+    try:
+        import gov_modes as modes
+        mode_key = modes.normalize(mode)
+        decree = modes.is_decree(mode_key)
+        dative = REQUEST_CASE_DATIVE.get(
+            mode_key, REQUEST_CASE_DATIVE["review"])
+    except Exception:
+        decree = False
+        dative = REQUEST_CASE_DATIVE["review"]
+    section_keys = part_keys(part, parts)
+    title_note = part_title(part, parts)
+    source_label = ("ОПИСАНИЕ СИТУАЦИИ:" if decree else "ТЕКСТ ОБРАЩЕНИЯ:")
     parts = [
-        f"ЗАЯВКА НА ИТОГОВОЕ ДЕЛО ПО ОБРАЩЕНИЮ № {case.number} "
-        f"(делопроизводство {number}) — ДЕЛО",
+        f"ЗАЯВКА НА ИТОГОВОЕ ДЕЛО ПО {dative} № {case.number} "
+        f"(делопроизводство {number}) — ДЕЛО"
+        + (f" ({title_note})" if title_note else ""),
         "",
         "Прокурор: " + str(prosecutor or ""),
         "Заявитель: " + (case_applicant(case) or "не указан"),
         "",
-        "ТЕКСТ ОБРАЩЕНИЯ:",
+        source_label,
         str(getattr(case, "appeal_raw", "") or "").strip(),
         "",
         "ЧТО СТАЛО ИЗВЕСТНО ПО ЭТАПАМ (память дела):",
@@ -463,7 +766,10 @@ def dossier_request(case, prosecutor: str, number: str = "") -> str:
         "(каждую с новой строки, без нумерации):",
         "\n".join(links) or "  (ссылок в материалах нет)",
         "",
-        "ЗАДАЧА: собери итоговое дело по обращению. Ответь ОДНИМ блоком "
+        "ЗАДАЧА: собери итоговое дело по "
+        + ("описанной ситуации" if decree else "обращению")
+        + (" — " + title_note if title_note else "")
+        + ". Ответь ОДНИМ блоком "
         f"между маркерами {DOSSIER_START} и {DOSSIER_END} (маркеры — отдельными "
         "строками, тремя знаками «=»). Внутри блока — только метки и текст, "
         "без пояснений и без других блоков:",
@@ -487,8 +793,12 @@ def dossier_request(case, prosecutor: str, number: str = "") -> str:
         "телефон, место работы, должность), статьи УК; эпизоды строками "
         "«Первый эпизод — …», «Второй эпизод — …» с временем, местом и "
         "способом совершения>",
+        # v80 (решение `hybrid`): новый раздел перед «Материалами дела».
+        CHARGES_LABEL + " <статья, часть, текст нормы и наказание по каждой "
+        "статье обвинения, строками как в образце>",
         "VI. МАТЕРИАЛЫ ДЕЛА: <каждая ссылка с новой строки с короткой "
-        "подписью: «Постановление о возбуждении: https://…»>",
+        "подписью: «Постановление о возбуждении: https://…>; подпись строки "
+        "станет текстом ссылки, поэтому адрес пиши ПОЛНЫМ>",
         "Разработал: <должность, имя прокурора; дата; подпись>",
         DOSSIER_END,
         "",
@@ -497,8 +807,105 @@ def dossier_request(case, prosecutor: str, number: str = "") -> str:
         "ссылки из списка выше и те, что названы в постановлениях, — каждую "
         "отдельной строкой; 4) даты и номера постановлений бери из памяти "
         "дела, не выдумывай; 5) вне блока дела ничего не печатай.",
+        # v80 (пункт 3, решение `ai_gives`): ссылка живёт ВНУТРИ текста, а не
+        # голым адресом, поэтому пара приходит маркером «[[якорь|адрес]]».
+        "6) каждую ссылку в тексте разделов оборачивай парой "
+        f"{PAIR_START}текст-якорь{PAIR_SEP}адрес{PAIR_END}: якорем служи"
+        "т название материала («запись нагрудной камеры №4», «альбом "
+        "скриншотов», «постановление №2188»), адрес — полный, с https://; "
+        "в «VI. МАТЕРИАЛЫ ДЕЛА» пару можно не ставить — там подпись строки "
+        "сама станет текстом ссылки, но адрес обязателен полный;",
+        # v80 (пункт 3): наполнение подразделами, как в образцах дела.
+        "7) внутри разделов «III. ХОД РАССЛЕДОВАНИЯ» и «IV. ПРАВОВАЯ ОЦЕНКА "
+        "ДЕЙСТВИЙ» пиши подразделы строками с двоеточием на конце («Действия:», "
+        "«Мотивы и умысел:», «Объект:», «Субъект:», «Объективная сторона:», "
+        "«Субъективная сторона:», «Смягчающие обстоятельства:», «Отягчающие "
+        "обстоятельства:», «3.1. Сведения об обвиняемом:» и далее по ходу "
+        "расследования) — они напечатаются подзаголовками;",
+        # v80 (решение `ai_decides`): ИИ говорит, нужно ли «Дело», в ответе
+        # ПОСЛЕДНЕГО постановления, а не в заявке. Здесь признак не нужен.
     ]
+    if section_keys != SECTION_ORDER:
+        parts.extend([
+            "",
+            "ЧАСТЬ ДЕЛА: напечатай ТОЛЬКО эти разделы блока — "
+            + ", ".join(SECTION_TITLES[key] for key in section_keys
+                        if key in SECTION_TITLES)
+            + "; остальные разделы придут в других частях, номер "
+              "делопроизводства у всех частей один.",
+        ])
     return "\n".join(parts)
+
+
+#: Замечания, из-за которых «Дело» уточняется автоматически (v80,
+#: решение `auto_node_same_number`): не хватает разделов или ссылок.
+CLARIFY_WORDS = ("не заполнены разделы", "не попали в раздел",
+                 "Раздел «VI. МАТЕРИАЛЫ ДЕЛА» пуст", "СТАТЬИ ОБВИНЕНИЯ")
+
+
+def dossier_clarify_due(notes) -> bool:
+    """Нужно ли «Дело-уточнение» по замечаниям самопроверки (v80)."""
+    return any(any(word in note for word in CLARIFY_WORDS)
+               for note in notes or [])
+
+
+def dossier_clarify_request(case, fields: dict, notes, number: str,
+                            mode: str = "") -> str:
+    """Заявка «Дело-уточнение»: прямые ссылки и недостающие материалы (v80).
+
+    Номер делопроизводства тот же, что у напечатанного «Дела» (решение
+    `auto_node_same_number`): уточнение не открывает новое дело, а дополняет
+    прежнее — HTML и PNG пересобираются из нового ответа.
+    """
+    try:
+        import gov_modes as modes
+        decree = modes.is_decree(mode)
+        case_caption = modes.case_caption(mode, case.number)
+    except Exception:
+        decree, case_caption = False, f"Обращение №{case.number}"
+    lost = []
+    for note in notes or []:
+        if "не попали в раздел" in note:
+            tail = note.split("«VI. МАТЕРИАЛЫ ДЕЛА»: ", 1)[-1]
+            lost.extend(item.strip() for item in tail.split(", ") if item)
+    lines = [
+        f"ЗАЯВКА НА УТОЧНЕНИЕ ДЕЛА {number} — ДЕЛО-УТОЧНЕНИЕ",
+        "",
+        "Дело уже напечатано, но самопроверка нашла пробелы. Верни блок дела "
+        f"{DOSSIER_START} … {DOSSIER_END} ЦЕЛИКОМ, с тем же номером "
+        "делопроизводства, дополнив его тем, чего не хватает:",
+        "",
+    ]
+    for note in notes or []:
+        lines.append("• " + note)
+    lines += [
+        "",
+        "ЧТО ИСПРАВИТЬ:",
+        "1) ПРЯМЫЕ ссылки: каждый материал дай ПОЛНЫМ адресом, начиная с "
+        "https://, — без сокращений и без голого домена; подпись строки "
+        "станет текстом ссылки в документе;",
+        "2) недостающие разделы заполнить по памяти дела и постановлениям — "
+        "даты, номера и нормы бери оттуда, не выдумывай;",
+        "3) в тексте разделов ссылки оборачивай парой "
+        f"{PAIR_START}текст-якорь{PAIR_SEP}адрес{PAIR_END};",
+    ]
+    if lost:
+        lines += ["", "ССЫЛКИ, КОТОРЫЕ НАДО ВЕРНУТЬ В ДЕЛО:"]
+        lines += ["• " + link for link in lost[:12]]
+    memory = memory_links(case)
+    if memory:
+        lines += ["", "ССЫЛКИ ИЗ ПАМЯТИ ДЕЛА (проверь, что все они в разделе "
+                      "«VI. МАТЕРИАЛЫ ДЕЛА»):"]
+        lines += ["• " + link for link in memory[:12]]
+    lines += [
+        "",
+        f"Номер делопроизводства: {number}",
+        f"Дело: {case_caption}" + (" по описанию ситуации" if decree
+                                   else ""),
+        "Разделы и их порядок — как в прежнем деле; номер НЕ меняй; вне блока "
+        "дела ничего не печатай.",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _next_seq(case) -> int:
@@ -595,19 +1002,52 @@ def render_dossier_png(fields: dict, assets=None) -> list:
                   anchor="la")
         y += 52
 
+    def subheading(text: str) -> None:
+        """Подзаголовок подраздела (v80): наполнение образца — наш бланк."""
+        nonlocal y
+        ensure(48)
+        y += 6
+        draw.text((render.MARGIN_X, y), text, font=f_head, fill=render.INK,
+                  anchor="la")
+        y += 44
+
     for label, key in (("Дело направляется в", "directed"),
                        ("Обвиняемые", "defendants")):
         value = str(fields.get(key, "") or "").strip()
         if value:
             paragraph(f"{label}: {value}", gap=10)
-    for key in ("general", "preamble", "course", "legal", "indictment"):
+    # v80 (пункт 3): разделы печатаются в нашем порядке (`SECTION_ORDER` —
+    # каркас I–V и «СТАТЬИ ОБВИНЕНИЯ»), подзаголовки подразделов — жирным
+    # цветом бланка, ссылки в тексте идут якорем со сноской `[N]`, а полные
+    # адреса печатаются один раз в конце раздела «VI. МАТЕРИАЛЫ ДЕЛА».
+    marks: dict = {}
+
+    def section_body(text: str) -> None:
+        for piece in str(text or "").split("\n"):
+            piece = piece.strip()
+            if not piece:
+                continue
+            if is_subsection(piece):
+                subheading(subsection_title(piece))
+            else:
+                paragraph(inline_plain(piece, marks))
+
+    for key in SECTION_ORDER:
         if str(fields.get(key, "") or "").strip():
             heading(SECTION_TITLES[key])
-            paragraph(fields.get(key, ""))
+            section_body(fields.get(key, ""))
     materials = str(fields.get("materials", "") or "").strip()
     if materials:
         heading(SECTION_TITLES["materials"])
-        paragraph(materials)
+        for piece in materials.split("\n"):
+            piece = piece.strip()
+            if piece:
+                paragraph(materials_line_plain(piece, marks), gap=8)
+        if marks:
+            # Сноски: те же номера, что в тексте разделов.
+            paragraph("Адреса материалов по сноскам:", gap=6)
+            for note in link_notes(marks):
+                paragraph(note, gap=4)
     author = str(fields.get("author", "") or "").strip()
     if author:
         ensure(120)
@@ -644,46 +1084,223 @@ def save_dossier_pages(pages: list, folder: Path, stem: str) -> list:
 #  HTML: читаемая страница дела со кликабельными ссылками
 # --------------------------------------------------------------------------- #
 
-def dossier_html(fields: dict, case_number: str = "") -> str:
-    """Страница дела: разделы образца + ссылки раздела VI как `<a href>`."""
+#: Герб и печать Офиса Генерального прокурора вшиваются в страницу data-URI:
+#: «Дело» открывается системным браузером из папки дела, где нет `data/`.
+_IMAGE_CACHE: dict = {}
+
+#: Высота картинки в пикселях страницы: герб показывается размером 92 px,
+#: печать — 132 px, поэтому 260 px хватает и для экрана, и для печати. Без
+#: уменьшения страница «Дела» весила 2,7 МБ (гербы в `data/` — большие PNG).
+IMAGE_MAX_PX = 260
+
+
+def _image_data_uri(names: tuple, attribute: str = "",
+                    max_px: int = IMAGE_MAX_PX) -> str:
+    """Картинка бланка как `data:image/png;base64,…` (v80).
+
+    `names` — имена файла в папках данных, `attribute` — поле реквизитов
+    бланка (`coat`, `stamp`), если картинку надо взять уже выбранной для ОГП.
+    Пустая строка — картинки нет: страница печатается без неё, а не падает.
+    """
+    key = attribute or "|".join(names)
+    if key in _IMAGE_CACHE:
+        return _IMAGE_CACHE[key]
+    path = None
+    try:
+        assets = render.DocAssets()
+        if attribute:
+            assets = assets.for_gov()
+            path = getattr(assets, attribute, None)
+        else:
+            for folder in render._resource_dirs():
+                for name in names:
+                    candidate = Path(folder) / name
+                    if candidate.is_file():
+                        path = candidate
+                        break
+                if path:
+                    break
+    except Exception:
+        path = None
+    uri = ""
+    try:
+        if path and Path(path).is_file():
+            data = _shrink_png(Path(path), max_px)
+            if data:
+                uri = "data:image/png;base64," + base64.b64encode(
+                    data).decode("ascii")
+    except Exception:
+        uri = ""
+    _IMAGE_CACHE[key] = uri
+    return uri
+
+
+def _shrink_png(path: Path, max_px: int) -> bytes:
+    """Байты картинки, уменьшенной до `max_px` по большей стороне (v80).
+
+    Без Pillow (его может не быть в сборке) возвращаются исходные байты —
+    страница останется с гербом, просто тяжелее.
+    """
+    raw = path.read_bytes()
+    try:
+        import io
+
+        from PIL import Image
+        image = Image.open(io.BytesIO(raw))
+        if max(image.size) <= max_px:
+            return raw
+        image = image.convert("RGBA")
+        image.thumbnail((max_px, max_px), Image.LANCZOS)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=True)
+        return buffer.getvalue()
+    except Exception:
+        return raw
+
+
+def coat_data_uri() -> str:
+    """Герб Офиса Генерального прокурора для страницы «Дела» (v80)."""
+    return _image_data_uri(("gerb_gov.png", "postanovleniya/gerb_gov.png"),
+                           attribute="coat")
+
+
+def stamp_data_uri() -> str:
+    """Печать Офиса Генерального прокурора для блока подписи (v80)."""
+    return _image_data_uri(("stamp_gov.png", "postanovleniya/stamp_gov.png"),
+                           attribute="stamp")
+
+
+def signature_hash(fields: dict) -> str:
+    """Отпечаток страницы дела: SHA-256 содержимого разделов (v80).
+
+    В образце `DJR-011226-TK-11` блок электронной подписи несёт отпечаток
+    документа — у нас он считается из самого дела, поэтому меняется вместе с
+    текстом и подтверждает, что страница не правилась после печати.
+    """
+    parts = [str(fields.get("number", "") or "")]
+    for key in SECTION_ORDER:
+        parts.append(str(fields.get(key, "") or ""))
+    parts.append(str(fields.get("materials", "") or ""))
+    parts.append(str(fields.get("author", "") or ""))
+    digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    return digest[:32].upper()
+
+
+def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
+    """Страница «Дела» в стиле наших постановлений (v80, пункт 3).
+
+    Оформление — НАШЕ: бланк Офиса Генерального прокурора (герб, шапка,
+    двойная линейка, выключка по ширине, колонтитул, блок подписи и печати),
+    а не вёрстка образца. Наполнение разделов — из образцов
+    `CF-IB-1002.pdf` и `DJR-011226-TK-11`: подразделы хода расследования и
+    правовой оценки печатаются подзаголовками, статьи обвинения — отдельным
+    разделом перед «Материалами дела».
+
+    Ссылки стоят ВНУТРИ текста: подписью ссылки идёт текст-якорь из пары ИИ
+    (`[[якорь|адрес]]`, решение `ai_gives`), поэтому голых адресов в теле
+    разделов нет. Адреса, которые ИИ вернул без якоря, остаются кликабельными
+    как прежде — обратная совместимость с делами v72–v79.
+
+    `mode` — режим окна (`gov_modes`): в постановлении прокурора дело
+    собрано по описанию ситуации, а не по обращению, поэтому в шапке нет
+    строки «обращение № …».
+    """
     esc = html.escape
+    number = str(fields.get("number", "") or "").strip()
+    date = str(fields.get("date", "") or "").strip()
+    # Подпись дела в шапке — из режима (`gov_modes`): «Обращение №1» в
+    # рассмотрении обращения и «Постановление №1» в постановлении прокурора.
+    case_caption = ""
+    if str(case_number or "").strip():
+        try:
+            import gov_modes as modes
+            case_caption = modes.case_caption(mode, case_number)
+        except Exception:
+            case_caption = f"Обращение №{case_number}"
+    marks: dict = {}
     parts = [
         "<!DOCTYPE html>",
         '<html lang="ru">',
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        f"<title>Дело № {esc(str(fields.get('number', '')))}"
-        + (f" — обращение № {esc(str(case_number))}" if case_number else "")
+        f"<title>Дело № {esc(number)}"
+        + (f" — {esc(case_caption)}" if case_caption else "")
         + "</title>",
         "<style>",
-        "body { font-family: Georgia, 'Times New Roman', serif; "
-        "max-width: 46em; margin: 2.5em auto; padding: 0 1.2em; "
-        "color: #181a20; line-height: 1.55; }",
-        "header { border-bottom: 3px double #12265c; padding-bottom: 1em; "
-        "margin-bottom: 1.6em; text-align: center; }",
-        "header .dept { color: #12265c; font-weight: 700; "
-        "letter-spacing: .08em; }",
-        "h1 { font-size: 1.5em; margin: .6em 0 .2em; }",
-        "h2 { color: #12265c; margin-top: 1.6em; border-bottom: 1px solid "
-        "#aab0bc; padding-bottom: .2em; }",
-        ".meta { color: #5a606c; }",
+        ":root { --ink: #181a20; --muted: #5a606c; --line: #aab0bc; "
+        "--accent: #12265c; --paper: #ffffff; }",
+        "body { margin: 0; padding: 2em 1em; background: #eceef3; "
+        "font-family: Georgia, 'Times New Roman', serif; color: var(--ink); "
+        "line-height: 1.6; }",
+        ".sheet { max-width: 52em; margin: 0 auto; background: var(--paper); "
+        "border: 1px solid var(--line); border-top: 6px solid var(--accent); "
+        "box-shadow: 0 12px 34px rgba(18, 38, 84, .14); padding: 2.4em 3em "
+        "2em; }",
+        "header { text-align: center; padding-bottom: 1.1em; "
+        "border-bottom: 3px double var(--accent); }",
+        "header .coat { height: 92px; margin-bottom: .5em; }",
+        "header .dept { color: var(--accent); font-weight: 700; "
+        "letter-spacing: .09em; font-size: .95em; }",
+        "h1 { font-size: 1.5em; margin: .5em 0 .2em; letter-spacing: .02em; }",
+        ".meta { color: var(--muted); font-size: .95em; }",
+        ".kv { margin: 1.1em 0; padding: .55em .9em; background: #fafbfd; "
+        "border: 1px solid var(--line); border-left: 4px solid var(--accent); "
+        "text-align: left; }",
+        "h2 { color: var(--accent); font-size: 1.12em; letter-spacing: .05em; "
+        "margin: 1.9em 0 .5em; padding-bottom: .25em; "
+        "border-bottom: 1px solid var(--line); }",
+        "h3 { color: var(--accent); font-size: 1em; margin: 1.15em 0 .25em; }",
         "p { text-align: justify; margin: .5em 0; }",
-        "ul.materials { list-style: none; padding-left: 0; }",
-        "ul.materials li { margin: .45em 0; padding-left: 1.1em; "
-        "text-indent: -1.1em; }",
-        "a { color: #0b4ea2; word-break: break-all; }",
-        "footer { margin-top: 2.4em; border-top: 1px solid #aab0bc; "
-        "padding-top: .8em; color: #5a606c; font-size: .92em; }",
+        "ul.materials { list-style: none; padding-left: 0; margin: .6em 0; "
+        "counter-reset: material; }",
+        "ul.materials li { margin: 0; padding: .45em .2em .45em 2.2em; "
+        "text-indent: -2.2em; border-bottom: 1px dotted var(--line); }",
+        "ul.materials li::before { counter-increment: material; "
+        "content: counter(material) \". \"; color: var(--accent); "
+        "font-weight: 700; }",
+        "a { color: #0b4ea2; text-decoration: underline; "
+        "text-decoration-thickness: 1px; text-underline-offset: 2px; }",
+        "a:hover { color: var(--accent); }",
+        "sup.note { color: var(--muted); font-size: .76em; margin-left: .12em; }",
+        ".notes { margin-top: 1em; padding-top: .6em; "
+        "border-top: 1px dashed var(--line); color: var(--muted); "
+        "font-size: .9em; }",
+        ".notes div { margin: .2em 0; word-break: break-all; }",
+        ".sign { display: flex; justify-content: space-between; "
+        "align-items: flex-end; gap: 2em; margin-top: 2.4em; "
+        "padding-top: 1em; border-top: 1px solid var(--line); }",
+        ".sign .author { flex: 1 1 auto; }",
+        ".sign .author div { margin: .2em 0; }",
+        ".sign .pen { margin-top: 1.1em; border-bottom: 1px solid var(--ink); "
+        "min-width: 13em; height: 1.6em; }",
+        ".sign .pen + .hint { color: var(--muted); font-size: .82em; }",
+        ".sign .stamp { width: 132px; opacity: .92; }",
+        ".esign { margin-top: 1.4em; padding: .7em .95em; background: #fafbfd; "
+        "border: 1px solid var(--line); font-family: 'Courier New', monospace; "
+        "font-size: .84em; color: var(--muted); word-break: break-all; }",
+        ".esign b { color: var(--ink); }",
+        "footer { display: flex; justify-content: space-between; gap: 1em; "
+        "margin-top: 1.8em; padding-top: .7em; border-top: 1px solid "
+        "var(--line); color: var(--muted); font-size: .88em; }",
+        "@media print { body { background: #fff; padding: 0; } "
+        ".sheet { border: none; box-shadow: none; max-width: none; "
+        "padding: 0; } a { color: var(--ink); } }",
         "</style>",
         "</head>",
         "<body>",
+        '<div class="sheet">',
         "<header>",
+    ]
+    coat = coat_data_uri()
+    if coat:
+        parts.append(f'<img class="coat" src="{coat}" alt="Герб Офиса">')
+    parts += [
         '<div class="dept">STATE OF SAN-ANDREAS<br>'
         "OFFICE OF THE ATTORNEY GENERAL</div>",
-        f"<h1>ДЕЛО № {esc(str(fields.get('number', '')))}</h1>",
-        f'<div class="meta">{esc(str(fields.get("date", "")))}'
-        + (f" · обращение № {esc(str(case_number))}" if case_number else "")
+        f"<h1>ДЕЛО № {esc(number)}</h1>",
+        '<div class="meta">'
+        + esc(" · ".join(x for x in ("г. Лос-Сантос", date, case_caption) if x))
         + "</div>",
         "</header>",
     ]
@@ -691,43 +1308,132 @@ def dossier_html(fields: dict, case_number: str = "") -> str:
                        ("Обвиняемые", "defendants")):
         value = str(fields.get(key, "") or "").strip()
         if value:
-            parts.append(f"<p><strong>{label}:</strong> {esc(value)}</p>")
-    for key in ("general", "preamble", "course", "legal", "indictment"):
+            parts.append(f'<p class="kv"><strong>{label}:</strong> '
+                         f"{inline_html(value)}</p>")
+    for key in SECTION_ORDER:
         text = str(fields.get(key, "") or "").strip()
         if not text:
             continue
-        parts.append(f"<h2>{SECTION_TITLES[key]}</h2>")
+        parts.append(f"<h2>{esc(SECTION_TITLES[key])}</h2>")
         for piece in text.split("\n"):
             piece = piece.strip()
-            if piece:
-                parts.append(f"<p>{_html_with_links(piece)}</p>")
+            if not piece:
+                continue
+            if is_subsection(piece):
+                parts.append(f"<h3>{esc(subsection_title(piece))}</h3>")
+            else:
+                parts.append(f"<p>{inline_plain_html(piece, marks)}</p>")
     materials = str(fields.get("materials", "") or "").strip()
     if materials:
-        parts.append(f"<h2>{SECTION_TITLES['materials']}</h2>")
+        parts.append(f"<h2>{esc(SECTION_TITLES['materials'])}</h2>")
         parts.append('<ul class="materials">')
         for piece in materials.split("\n"):
             piece = piece.strip()
             if piece:
-                parts.append(f"<li>{_html_with_links(piece)}</li>")
+                parts.append(f"<li>{materials_line_html(piece, marks)}</li>")
         parts.append("</ul>")
+    if marks:
+        parts.append('<div class="notes">')
+        parts.append("<div>Адреса материалов по сноскам текста:</div>")
+        for note in link_notes(marks):
+            parts.append(f"<div>{esc(note)}</div>")
+        parts.append("</div>")
     author = str(fields.get("author", "") or "").strip()
+    stamp = stamp_data_uri()
+    parts.append('<div class="sign">')
+    parts.append('<div class="author">')
     if author:
-        parts.append("<footer>" + "<br>".join(
-            esc(x) for x in author.split("\n") if x.strip()) + "</footer>")
-    parts += ["</body>", "</html>"]
+        for line in author.split("\n"):
+            line = line.strip()
+            if line:
+                parts.append(f"<div>{esc(line)}</div>")
+    parts.append('<div class="pen"></div>')
+    parts.append('<div class="hint">подпись</div>')
+    parts.append("</div>")
+    if stamp:
+        parts.append(f'<img class="stamp" src="{stamp}" alt="Печать Офиса">')
+    parts.append("</div>")
+    parts.append(
+        '<div class="esign">'
+        f"<div><b>Электронная подпись документа</b></div>"
+        f"<div>Владелец: {esc(author.splitlines()[0].strip()) if author else 'Офис Генерального прокурора'}</div>"
+        f"<div>Документ: Дело № {esc(number)}</div>"
+        f"<div>Отпечаток: {esc(signature_hash(fields))}</div>"
+        "<div>Портал: www.ls.gov</div>"
+        f"<div>Дата: {esc(date)}</div>"
+        "</div>")
+    parts.append(
+        "<footer>"
+        f"<span>Дело № {esc(number)}</span>"
+        f"<span>{esc(date)}</span>"
+        "</footer>")
+    parts += ["</div>", "</body>", "</html>"]
     return "\n".join(parts)
 
 
-def _html_with_links(line: str) -> str:
-    """Текст строки с экранированием, а ссылки — кликабельными `<a href>`."""
+def inline_plain_html(line: str, marks: dict) -> str:
+    """Строка раздела в HTML: якоря — ссылки, адреса помечены сноской (v80).
+
+    Отличие от `inline_html`: адрес каждой пары попадает в общий список
+    `marks`, поэтому после разделов печатаются сноски «[N] адрес» — тот же
+    приём, что в PNG (`inline_plain`), и читатель страницы видит полный адрес,
+    не теряя ссылку в тексте.
+    """
     out: list = []
-    cursor = 0
-    for match in _LINK_RE.finditer(line):
-        out.append(html.escape(line[cursor:match.start()]))
-        link = match.group(0).rstrip(".,;:")
-        out.append(f'<a href="{html.escape(link, quote=True)}" '
-                   f'target="_blank" rel="noopener">'
-                   f"{html.escape(link)}</a>")
-        cursor = match.end()
-    out.append(html.escape(line[cursor:]))
+    for chunk, url in split_pairs(line):
+        if url:
+            number = marks.setdefault(url, len(marks) + 1)
+            out.append(
+                '<a href="' + html.escape(url, quote=True) + '" target="_blank" '
+                'rel="noopener">' + html.escape(str(chunk)) + "</a>"
+                + f'<sup class="note">[{number}]</sup>')
+        else:
+            out.append(html.escape(str(chunk)))
     return "".join(out)
+
+
+#: Строка «VI. МАТЕРИАЛЫ ДЕЛА» из образца: «Постановление о принятии к
+#: производству: https://forum.ls/t/2188» — подпись до адреса и есть текст
+#: ссылки (v80, пункт 3: «не чистую ссылку, а ссылку в тексте»).
+CAPTION_LINK_RE = re.compile(
+    r"^(?P<caption>[^:]{3,90}):\s*(?P<url>https?://[^\s]+)\s*$",
+    re.IGNORECASE)
+
+
+def materials_line_html(line: str, marks: dict) -> str:
+    """Строка «Материалов дела» в HTML: подпись — текст ссылки (v80).
+
+    Три случая: пара ИИ `[[якорь|адрес]]` печатается как есть; строка
+    «Подпись: адрес» становится ссылкой с текстом подписи (адрес уходит в
+    сноску и в `href`); прочее — как в разделах (`inline_plain_html`).
+    """
+    text = str(line or "").strip()
+    match = CAPTION_LINK_RE.match(text)
+    if match and not link_pairs(text):
+        url = match.group("url").rstrip(".,;:")
+        caption = match.group("caption").strip()
+        number = marks.setdefault(url, len(marks) + 1)
+        return ('<a href="' + html.escape(url, quote=True) + '" target="_blank" '
+                'rel="noopener">' + html.escape(caption) + "</a>"
+                + f'<sup class="note">[{number}]</sup>')
+    return inline_plain_html(text, marks)
+
+
+def materials_line_plain(line: str, marks: dict) -> str:
+    """Та же строка для PNG: подпись остаётся, адрес — сноской `[N]`."""
+    text = str(line or "").strip()
+    match = CAPTION_LINK_RE.match(text)
+    if match and not link_pairs(text):
+        url = match.group("url").rstrip(".,;:")
+        number = marks.setdefault(url, len(marks) + 1)
+        return match.group("caption").strip() + " [" + str(number) + "]"
+    return inline_plain(text, marks)
+
+
+def _html_with_links(line: str) -> str:
+    """Прежний помощник v72: текст с экранированием и кликабельными ссылками.
+
+    Оставлен как обёртка над `inline_html` — его зовут прежние проверки и
+    разбор дел v72–v79, где ссылки пришли без текста-якоря.
+    """
+    return inline_html(line)

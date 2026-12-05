@@ -1093,11 +1093,18 @@ class FrozenPathsTests(unittest.TestCase):
         self.assertEqual(previous.read_text(encoding="utf-8"),
                          _src("postanovlenie_prokuror_data.py"))
 
-    def test_dossier_is_identical_to_v78(self):
+    def test_dossier_differs_from_v78_in_v80(self):
+        # v80 (пункт 3 обратной связи): «Дело» меняется по ТЗ — гиперссылки
+        # в тексте по всему документу, раздел «СТАТЬИ ОБВИНЕНИЯ», подразделы
+        # наполнения `CF-IB-1002.pdf` и оформление страницы в стиле наших
+        # постановлений. Пин v79 «dossier побайтово равен v78» перевёрнут, как
+        # в v80 уже сделано с `test_prosecutor_ui_is_identical_to_v78`.
+        # Сами признаки v80 закреплены в tests/test_v80_feedback.py.
         previous = REPO / "TestLegalUniversal_v78" / "dossier.py"
         if not previous.is_file():
             self.skipTest("папка v78 недоступна в этой копии")
-        self.assertEqual(previous.read_text(encoding="utf-8"), _src("dossier.py"))
+        self.assertNotEqual(previous.read_text(encoding="utf-8"),
+                            _src("dossier.py"))
 
     def test_government_assets_path_is_untouched(self):
         source = _src(RENDER)
