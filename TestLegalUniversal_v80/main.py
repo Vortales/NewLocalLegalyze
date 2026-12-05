@@ -4009,6 +4009,37 @@ class UploadThread(QThread):
             files.append(self.appeal_path)
         return [f for f in files if f]
 
+    def _wanted_names(self) -> list:
+        """Имена вложений, которые ДОЛЖНЫ лежать в чате (v80)."""
+        wanted = []
+        if self.pdf_path:
+            wanted.append(Path(self.pdf_path).name)
+        if self.template_path:
+            wanted.append(TEMPLATE_EXPORT_NAME)
+        if self.document_path:
+            wanted.append(Path(self.document_path).name)
+        if self.appeal_path:
+            wanted.append(Path(self.appeal_path).name)
+        return [w for w in wanted if w]
+
+    def _extra_chip_names(self, names) -> list:
+        """Чипы, которых в чате быть не должно (v80, пункт 1).
+
+        Лишним считается вложение, которое не совпадает ни с одним нужным
+        именем (`_chat_has_file` — тот же поиск по подстроке, что и в
+        `_missing_files`). Нужные файлы остаются на месте: их не сносим.
+        """
+        wanted = self._wanted_names()
+        extras = []
+        for name in names or []:
+            text = str(name or "").strip()
+            if not text:
+                continue
+            if any(_chat_has_file([text], w) for w in wanted):
+                continue
+            extras.append(text)
+        return extras
+
     def _refresh_page(self):
         if self.page_provider is None:
             return
@@ -4113,16 +4144,30 @@ class UploadThread(QThread):
                         and self._has_both_files(names)
                     ):
                         self._dedup_done = True
-                        self.files_loaded = False
-                        self.attached.emit(False)
-                        try:
-                            self.page.eval(JS_REMOVE_ALL_FILES, timeout=3)
-                        except Exception:
-                            diag.exception("main.py:2530")
-                            pass
-                        self.last_upload = 0
-                        time.sleep(0.8)
-                        continue
+                        # v80 (пункт 1 обратной связи): прежняя дедупликация
+                        # сносила ВСЕ вложения, сбрасывала подтверждение
+                        # («Синхронизация…») и ждала повторной выгрузки —
+                        # четыре лишних секунды на ровном месте. Счётчик
+                        # `present` считает узлы DOM, а один файл бывает
+                        # представлен несколькими узлами (v43.5), поэтому
+                        # очистка срабатывала и на чистом чате. Теперь лишние
+                        # чипы убираются точечно — логикой v58 из «Удалить.txt»
+                        # (`remove_chip`), нужные файлы остаются прикреплёнными,
+                        # подтверждение вложений не сбрасывается.
+                        extras = self._extra_chip_names(names)
+                        for name in extras:
+                            if self._stop:
+                                return
+                            remove_chip(self.page, name)
+                            time.sleep(0.15)
+                        diag.event("upload.dedup_targeted",
+                                   extras=len(extras), present=int(present),
+                                   required=int(required),
+                                   names=[str(n)[:60] for n in (names or [])][:8])
+                        if extras:
+                            self.last_upload = time.time()
+                            time.sleep(0.25)
+                            continue
                     if not self.files_loaded:
                         self.attached.emit(True)
                     self.files_loaded = True
@@ -5849,7 +5894,10 @@ class MainWindow(QMainWindow):
         if dialog_result == QDialog.DialogCode.Accepted:
             save_template(self.cfg, dlg.get_template())
             save_config(self.cfg)
-            self._reload_prompt()
+            # v80 (пункт 2 обратной связи): сохранённый шаблон должен дойти до
+            # чата — его файл открепляется и прикрепляется заново, PDF промта
+            # не трогаем.
+            self._reload_prompt(template_only=True)
         # v35: даже без «Сохранить» персонаж мог быть переключён — подпись
         # кнопки всегда показывает активного.
         self._refresh_template_button()
@@ -9821,14 +9869,34 @@ class MainWindow(QMainWindow):
             if 'overlay_was_visible' in locals() and overlay_was_visible:
                 self.overlay.show()
 
-    def _reload_prompt(self):
+    def _reload_prompt(self, template_only: bool = False):
+        """Пересобирает служебные файлы и обновляет вложения чата.
+
+        `template_only=True` (v80, пункт 2) — сохранение окна «Шаблон»: PDF
+        промта не менялся, поэтому открепляется и прикрепляется заново ТОЛЬКО
+        «Шаблон.txt», а PDF остаётся в чате. Полная синхронизация
+        («Синхронизация» + очистка всех вложений) нужна лишь при смене промта.
+        """
         if not self.worker or not getattr(self.worker, "page", None):
+            return
+
+        self._set_dot("#f59e0b")
+        if template_only:
+            self._show_overlay(
+                "Обновление шаблона",
+                f"«{TEMPLATE_EXPORT_NAME}» открепляется и прикрепляется "
+                "заново…")
+            script = ("const NAME = " + json.dumps(TEMPLATE_EXPORT_NAME)
+                      + ";\n" + JS_REMOVE_CHIP)
+            self._page_eval_async(script, 3)
+            diag.event("prompt.template_reattach",
+                       file=TEMPLATE_EXPORT_NAME)
+            QTimer.singleShot(400, lambda: self._load_prompt(force=True))
             return
 
         self.pdf_attached = False
         self.pdf_was_loaded_once = False
         self._last_attached_state = None
-        self._set_dot("#f59e0b")
         self._show_overlay("Синхронизация", "Обновление служебных файлов…")
         self._page_eval_async(JS_REMOVE_ALL_FILES, 3)
         QTimer.singleShot(650, lambda: self._load_prompt(force=True))
@@ -11078,8 +11146,16 @@ class MainWindow(QMainWindow):
             return False
 
         if self.prompt_loader and self.prompt_loader.isRunning():
+            # v80 (пункт 2 обратной связи): `force=True` — это пересборка
+            # «Шаблон.txt» после «Сохранить». Терять её нельзя: иначе в чат
+            # уйдёт прежний шаблон, хотя пользователь его поменял. Ставим в
+            # очередь и выполняем, как только текущая подготовка завершится.
+            if force:
+                self._pending_force_prompt = True
+                diag.event("prompt.force_queued")
             return True
 
+        self._pending_force_prompt = False
         self._last_attached_state = None
         self._show_overlay("Подготовка промта", "Чтение локальной папки «Промт»…")
         self._set_dot("#f59e0b")
@@ -11096,6 +11172,13 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         diag.event("prompt.prepared", success=bool(success))
+        # v80: принудительная пересборка, которая пришла во время подготовки,
+        # выполняется сейчас — «Шаблон.txt» обязан обновиться.
+        if getattr(self, "_pending_force_prompt", False):
+            self._pending_force_prompt = False
+            diag.event("prompt.force_resumed")
+            if success:
+                QTimer.singleShot(0, lambda: self._load_prompt(force=True))
         if success and isinstance(payload, dict):
             self.pdf_path = Path(payload.get("pdf", ""))
             self.template_path = Path(payload.get("template", "") or str(TEMPLATE_FILE))
