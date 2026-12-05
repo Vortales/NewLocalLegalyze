@@ -449,6 +449,9 @@ DEFAULT_STATE = "STATE OF SAN ANDREAS"
 
 DEPARTMENT_LSCSD = "LSCSD"
 DEPARTMENT_LSPD = "LSPD"
+#: v81 (`fib_id_stamp`): у FIB свой аналог IAD — «Постановление ID»
+#: (Internal Discipline, по тексту печати).
+DEPARTMENT_FIB = "FIB"
 
 
 @dataclass(frozen=True)
@@ -521,8 +524,30 @@ DEPARTMENT_LSPD_PROFILE = Department(
     tooltip="Постановление Internal Affairs Division (LSPD)",
 )
 
+#: Профиль FIB — добавлен в v81 (решение `fib_id_stamp`): аналог IAD для
+#: Федерального бюро расследований. Ведомство и подразделение — по тексту
+#: печати пользователя (`stamp_id`): «DEPARTMENT OF JUSTICE» и
+#: «INTERNAL DISCIPLINE»; номер документа «FIB-ID-N», папка выдачи
+#: «Постановление FIB №N», история своя, герб и печать — файлы пользователя
+#: `gerb_id.png` и `stamp_id.png` (печать пришла webp и конвертирована).
+DEPARTMENT_FIB_PROFILE = Department(
+    key=DEPARTMENT_FIB,
+    label="FIB — Federal Investigation Bureau",
+    vedomstvo="DEPARTMENT OF JUSTICE",
+    podrazdelenie="INTERNAL DISCIPLINE (ID)",
+    prefix="FIB-ID",
+    charter="Устав FIB",
+    history_kind="iad_fib",
+    folder_prefix="Постановление FIB №",
+    coat_names=("gerb_id.png", "postanovleniya/gerb_id.png"),
+    stamp_names=("stamp_id.png", "stamp_id.webp",
+                 "postanovleniya/stamp_id.png"),
+    tooltip="Постановление Internal Discipline (FIB)",
+)
+
 #: Ведомства в порядке переключателя окна.
-DEPARTMENTS: tuple = (DEPARTMENT_LSCSD_PROFILE, DEPARTMENT_LSPD_PROFILE)
+DEPARTMENTS: tuple = (DEPARTMENT_LSCSD_PROFILE, DEPARTMENT_LSPD_PROFILE,
+                      DEPARTMENT_FIB_PROFILE)
 
 #: Ведомство по умолчанию: прежнее окно открывалось для LSCSD.
 DEFAULT_DEPARTMENT = DEPARTMENT_LSCSD

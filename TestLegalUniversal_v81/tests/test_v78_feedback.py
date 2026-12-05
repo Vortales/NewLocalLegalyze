@@ -603,7 +603,8 @@ class DepartmentProfileTests(unittest.TestCase):
     """Реквизиты ведомств окна «Постановление IAD»."""
 
     def test_two_departments_are_known(self):
-        self.assertEqual(pdoc.department_keys(), ("LSCSD", "LSPD"))
+        # v81 (`fib_id_stamp`): к LSCSD и LSPD добавился FIB — аналог IAD.
+        self.assertEqual(pdoc.department_keys(), ("LSCSD", "LSPD", "FIB"))
 
     def test_lspd_requisites(self):
         profile = pdoc.department("LSPD")
@@ -620,7 +621,9 @@ class DepartmentProfileTests(unittest.TestCase):
 
     def test_unknown_department_falls_back_to_lscsd(self):
         self.assertEqual(pdoc.department("").key, "LSCSD")
-        self.assertEqual(pdoc.department("FIB").key, "LSCSD")
+        # v81 (`fib_id_stamp`): FIB стал своим ведомством, неизвестным
+        # остался любой чужой ключ.
+        self.assertEqual(pdoc.department("XYZ").key, "LSCSD")
 
     def test_department_of_the_fraction(self):
         self.assertEqual(pdoc.department_of_fraction("LSPD"), "LSPD")

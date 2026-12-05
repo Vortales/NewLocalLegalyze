@@ -139,7 +139,14 @@ ORGANIZATIONS: tuple = (
         "key": "fib",
         "title": "Federal Investigation Bureau",
         "short": "FIB",
-        "documents": (),
+        "documents": (
+            # v81 (`fib_id_stamp`): аналог IAD для LSCSD и LSPD — свой бланк
+            # с гербом и печатью FIB, своей нумерацией и историей.
+            document(ACTION_IAD, "Постановление ID",
+                     "Постановление Internal Discipline: выносится от FIB, "
+                     "ведомство выбирается разделом, а не в окне",
+                     department="FIB"),
+        ),
     },
     {
         "key": "guard",

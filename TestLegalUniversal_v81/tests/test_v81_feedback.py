@@ -218,5 +218,53 @@ class DossierDestinationV81Tests(unittest.TestCase):
         self.assertIn('fields["directed"] = choice', source)
 
 
+# --------------------------------------------------------------------------- #
+#  Блок 3: «Постановление ID» в FIB (`fib_id_stamp`)
+# --------------------------------------------------------------------------- #
+
+class FibIdDocumentTests(unittest.TestCase):
+    """Аналог IAD для FIB: свой бланк, нумерация, история, герб и печать."""
+
+    def test_menu_section_fib_carries_the_document(self):
+        import documents_menu as dmenu
+        docs = dmenu.documents_of("fib")
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0]["label"], "Постановление ID")
+        self.assertEqual(docs[0]["department"], "FIB")
+        self.assertEqual(dmenu.department_for_action("fib", "iad"), "FIB")
+        self.assertEqual(dmenu.organization_of_department("FIB"), "fib")
+
+    def test_profile_reads_like_the_stamp(self):
+        import postanovlenie_data as pdoc
+        profile = pdoc.department("FIB")
+        self.assertEqual(profile.key, "FIB")
+        self.assertEqual(profile.vedomstvo, "DEPARTMENT OF JUSTICE")
+        self.assertEqual(profile.podrazdelenie, "INTERNAL DISCIPLINE (ID)")
+        self.assertEqual(profile.prefix, "FIB-ID")
+        self.assertEqual(profile.charter, "Устав FIB")
+        self.assertEqual(profile.folder_prefix, "Постановление FIB №")
+        self.assertEqual(profile.history_kind, "iad_fib")
+        self.assertIn("FIB", pdoc.department_keys())
+
+    def test_assets_come_from_the_user_files(self):
+        import doc_render
+        assets = doc_render.DocAssets().for_department("FIB")
+        self.assertTrue(str(assets.coat or "").endswith("gerb_id.png"))
+        self.assertTrue(str(assets.stamp or "").endswith(("stamp_id.png",
+                                                          "stamp_id.webp")))
+
+    def test_other_departments_keep_their_assets(self):
+        import doc_render
+        base = doc_render.DocAssets()
+        self.assertTrue(str(base.for_department("LSPD").coat or "")
+                        .endswith("gerb_lspd.png"))
+        self.assertTrue(str(base.for_department("LSCSD").coat or "")
+                        .endswith("gerb_lscsd.png"))
+
+    def test_fib_numbering_is_own(self):
+        import postanovlenie_data as pdoc
+        self.assertEqual(pdoc.doc_prefix_for("FIB").upper(), "FIB-ID")
+
+
 if __name__ == "__main__":
     unittest.main()

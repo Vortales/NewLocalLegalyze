@@ -977,6 +977,16 @@ class DocAssets:
             ["LSPD_Stamp.png", "postanovleniya/LSPD_Stamp.png"],
             ["stamp_lspd.png", "postanovleniya/stamp_lspd.png"],
         ])
+        # v81 (`fib_id_stamp`): герб и печать FIB из файлов пользователя;
+        # печать пришла webp, в `data/` лежит конвертированная копия png,
+        # а webp ищем как запасной вариант (Pillow читает оба).
+        self.coat_fib = find_grouped([
+            ["gerb_id.png", "postanovleniya/gerb_id.png"],
+        ])
+        self.stamp_fib = find_grouped([
+            ["stamp_id.png", "postanovleniya/stamp_id.png"],
+            ["stamp_id.webp", "postanovleniya/stamp_id.webp"],
+        ])
         self.fonts = Fonts(base, data_dirs=data_dirs)
 
     def for_gov(self) -> "DocAssets":
@@ -1001,12 +1011,19 @@ class DocAssets:
             import postanovlenie_data as _pdata
             profile = _pdata.department_profile(key)
             is_lspd = profile.key == _pdata.DEPARTMENT_LSPD
+            is_fib = profile.key == getattr(_pdata, "DEPARTMENT_FIB", "")
         except Exception:
             return self
-        if not is_lspd:
+        if not is_lspd and not is_fib:
             return self
         clone = DocAssets.__new__(DocAssets)
         clone.__dict__.update(self.__dict__)
+        if is_fib:
+            if self.coat_fib and Path(self.coat_fib).is_file():
+                clone.coat = Path(self.coat_fib)
+            if self.stamp_fib and Path(self.stamp_fib).is_file():
+                clone.stamp = Path(self.stamp_fib)
+            return clone
         if self.coat_lspd and Path(self.coat_lspd).is_file():
             clone.coat = Path(self.coat_lspd)
         if self.stamp_lspd and Path(self.stamp_lspd).is_file():

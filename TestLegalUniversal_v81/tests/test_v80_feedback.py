@@ -354,7 +354,9 @@ class DocumentsMenuCatalogTests(unittest.TestCase):
         self.assertIsNotNone(group)
 
     def test_empty_sections_carry_the_note(self):
-        for key in ("ems", "weazel", "fib", "guard"):
+        # v81 (`fib_id_stamp`): у FIB появился документ «Постановление ID»,
+        # пустыми остались три раздела.
+        for key in ("ems", "weazel", "guard"):
             self.assertEqual(dmenu.documents_of(key), [])
         self.assertTrue(dmenu.EMPTY_NOTE)
 
