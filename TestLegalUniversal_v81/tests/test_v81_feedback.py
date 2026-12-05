@@ -241,7 +241,9 @@ class FibIdDocumentTests(unittest.TestCase):
         self.assertEqual(profile.vedomstvo, "DEPARTMENT OF JUSTICE")
         self.assertEqual(profile.podrazdelenie, "INTERNAL DISCIPLINE (ID)")
         self.assertEqual(profile.prefix, "FIB-ID")
-        self.assertEqual(profile.charter, "Устав FIB")
+        # Акт — дословно как в слое 3 промта (v74: база внутри файла).
+        self.assertEqual(profile.charter,
+                         "Устав Federal Investigation Bureau")
         self.assertEqual(profile.folder_prefix, "Постановление FIB №")
         self.assertEqual(profile.history_kind, "iad_fib")
         self.assertIn("FIB", pdoc.department_keys())
@@ -370,6 +372,79 @@ class DecreeGapWiringTests(unittest.TestCase):
         source = _src("postanovlenie_prokuror_ui.py")
         self.assertIn("self.accept_btn.hide()", source)
         self.assertIn("self.recheck_btn.hide()", source)
+
+
+# --------------------------------------------------------------------------- #
+#  Промт 1.47 и артефакты выпуска
+# --------------------------------------------------------------------------- #
+
+PROMPTS = REPO / "Для новой версии" / "Текущий промт"
+
+
+class Prompt147Tests(unittest.TestCase):
+    """Промт выпуска: надзор без приёма, дело без дублей, FIB."""
+
+    def test_prompt_147_released_and_older_untouched(self):
+        new = PROMPTS / "promt 1.47.txt"
+        self.assertTrue(new.is_file(), "нет promt 1.47.txt")
+        text = new.read_text(encoding="utf-8")
+        self.assertIn("1.47", text.splitlines()[0])
+        for old, mark in (("promt 1.46.txt", "1.46"),
+                          ("promt 1.45.txt", "1.45"),
+                          ("promt 1.44.txt", "1.44")):
+            head = (PROMPTS / old).read_text(encoding="utf-8").splitlines()[0]
+            self.assertIn(mark, head)
+
+    def test_prompt_147_carries_the_v81_block(self):
+        text = (PROMPTS / "promt 1.47.txt").read_text(encoding="utf-8")
+        self.assertIn("ИТОГОВОЕ ДЕЛО И РЕЖИМ НАДЗОРНОЙ ДЕЯТЕЛЬНОСТИ (v81):",
+                      text)
+        self.assertIn("===УТОЧНЕНИЕ ЭТАПА===", text)
+        self.assertIn("ДЕЛО НАПРАВЛЯЕТСЯ В (выбор прокурора — повторите "
+                      "дословно): …", text)
+        self.assertIn("Устав Federal", text)
+        # Блок вставлен ДО границы слоёв, граница на месте.
+        self.assertLess(text.find("ИТОГОВОЕ ДЕЛО И РЕЖИМ НАДЗОРНОЙ "
+                                  "ДЕЯТЕЛЬНОСТИ (v81):"),
+                        text.rfind("Далее правила проекта и нормативная "
+                                   "база:"))
+
+    def test_prompt_147_forbids_intake_in_decree(self):
+        text = (PROMPTS / "promt 1.47.txt").read_text(encoding="utf-8")
+        block = text[text.find("ИТОГОВОЕ ДЕЛО И РЕЖИМ НАДЗОРНОЙ "
+                               "ДЕЯТЕЛЬНОСТИ (v81):"):
+                     text.rfind("Далее правила проекта")]
+        self.assertIn("приёма обращения НЕТ", block)
+        self.assertIn("подпись обязательна", block.lower())
+
+
+class ReleaseV81Tests(unittest.TestCase):
+    """Артефакты выпуска v81 (2.37.0)."""
+
+    ARCHIVE = ROOT / "TestLegalUniversal_v81_полная_версия.tar.gz"
+
+    def test_version_is_bumped(self):
+        self.assertIn('CURRENT_VERSION = "2.37.0"', _src("config.py"))
+        self.assertIn("universal-embedded-v81", _src("diagnostics.py"))
+
+    def test_archive_exists_and_carries_the_release(self):
+        self.assertTrue(self.ARCHIVE.is_file(),
+                        "нет архива TestLegalUniversal_v81_полная_версия.tar.gz")
+        import tarfile
+        with tarfile.open(self.ARCHIVE, "r:gz") as box:
+            names = set(box.getnames())
+        for wanted in ("TestLegalUniversal_v81/main.py",
+                       "TestLegalUniversal_v81/dossier.py",
+                       "TestLegalUniversal_v81/postanovlenie_data.py",
+                       "TestLegalUniversal_v81/data/gerb_id.png",
+                       "TestLegalUniversal_v81/data/stamp_id.png",
+                       "TestLegalUniversal_v81/ИСПРАВЛЕНИЯ_v81.md",
+                       "TestLegalUniversal_v81/tests/test_v81_feedback.py"):
+            self.assertIn(wanted, names)
+        for name in names:
+            self.assertNotIn("data/law_base", name)
+            self.assertNotIn("__pycache__", name)
+            self.assertFalse(name.endswith(".pyc"))
 
 
 if __name__ == "__main__":
