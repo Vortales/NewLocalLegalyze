@@ -124,6 +124,14 @@ LINK_PAIR_RE = re.compile(
     r"\[\[\s*([^|\[\]]+?)\s*\|\s*(https?://[^\s\[\]|]+?)\s*\]\]",
     re.IGNORECASE)
 
+#: v81 (`anchor_or_nothing`): пара с ЛЮБЫМ адресом, включая домен без схемы
+#: (`[[видеозаписью заявителя|youtube.com]]`). Такой адрес ссылкой не считаем:
+#: в тексте остаётся только якорь, без маркера и без выдуманного `https://`.
+PAIR_ANY_RE = re.compile(
+    r"\[\[\s*([^|\[\]]+?)\s*\|\s*([^\s\[\]|]+?)\s*\]\]",
+    re.IGNORECASE)
+_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+
 _LINK_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"^DJA-\d{8}[A-ZА-ЯЁ]{1,4}-\d{2}$", re.IGNORECASE)
 
@@ -178,11 +186,17 @@ def split_pairs(line: str) -> list:
     out: list = []
     cursor = 0
     text = str(line or "")
-    for match in LINK_PAIR_RE.finditer(text):
+    for match in PAIR_ANY_RE.finditer(text):
         if match.start() > cursor:
             out.extend(_bare_urls(text[cursor:match.start()]))
-        out.append((match.group(1).strip(),
-                    match.group(2).strip().rstrip(".,;:")))
+        anchor = match.group(1).strip()
+        url = match.group(2).strip().rstrip(".,;:")
+        if _SCHEME_RE.match(url):
+            out.append((anchor, url))
+        elif anchor:
+            # v81 (`anchor_or_nothing`): адреса нет — печатаем якорь текстом,
+            # без маркера и без ссылки («либо гиперссылка, либо никак иначе»).
+            out.append((anchor, None))
         cursor = match.end()
     if cursor < len(text):
         out.extend(_bare_urls(text[cursor:]))
@@ -653,6 +667,34 @@ def part_title(part: int, parts: int) -> str:
     return PART_TITLES[index]
 
 
+#: v81 (`destination_checked`): куда направляется дело решает выбор прокурора
+#: в уточнениях («…направление его Генеральному прокурору или его
+#: заместителю…»); клиент сверяет строку ИИ «Дело направляется в:» и при
+#: расхождении ставит значение прокурора, предупреждая отметкой журнала.
+DESTINATION_RULES: tuple = (
+    (("генеральн",), "Офис Генерального прокурора штата Сан-Андреас"),
+    (("окружн", "суд"), "Окружной Суд штата Сан-Андреас"),
+)
+
+
+def destination_of(text: str) -> str:
+    """Канонический адресат по тексту (строка ИИ или выбор прокурора)."""
+    low = str(text or "").lower()
+    for keywords, canonical in DESTINATION_RULES:
+        if all(word in low for word in keywords):
+            return canonical
+    return ""
+
+
+def destination_from_texts(*texts: str) -> str:
+    """Первый распознанный выбор прокурора из его собственных текстов."""
+    for text in texts or ():
+        choice = destination_of(text)
+        if choice:
+            return choice
+    return ""
+
+
 def merge_dossier_fields(target: dict, extra: dict) -> dict:
     """Слияние частей «Дела» в одно (v80, `fixed_parts_by_size`).
 
@@ -724,6 +766,11 @@ def dossier_request(case, prosecutor: str, number: str = "",
                           getattr(case, "facts_against", ""),
                           getattr(case, "facts_for", ""),
                           getattr(case, "own_decision", ""))
+    # v81 (`destination_checked`): собственный выбор прокурора, куда
+    # направляется дело, едет в заявку отдельной строкой — ИИ повторяет его
+    # в метке «Дело направляется в:», а клиент сверяет и правит при расхождении.
+    getter = getattr(case, "prosecutor_texts", None)
+    choice = destination_from_texts(*(getter() if callable(getter) else []))
     number = str(number or "").strip() or make_dossier_number(
         prosecutor, seq=_next_seq(case))
     try:
@@ -756,6 +803,10 @@ def dossier_request(case, prosecutor: str, number: str = "",
         "Доводы за: " + str(getattr(case, "facts_for", "") or "").strip(),
         "Решение прокурора: "
         + str(getattr(case, "own_decision", "") or "").strip(),
+        ] + ([
+        "ДЕЛО НАПРАВЛЯЕТСЯ В (выбор прокурора — повторите дословно): "
+        + choice,
+        ] if choice else []) + [
         "",
         "ВЫНЕСЕННЫЕ ПОСТАНОВЛЕНИЯ:",
         "\n".join(stages) or "  (нет)",
@@ -1039,10 +1090,8 @@ def render_dossier_png(fields: dict, assets=None) -> list:
     materials = str(fields.get("materials", "") or "").strip()
     if materials:
         heading(SECTION_TITLES["materials"])
-        for piece in materials.split("\n"):
-            piece = piece.strip()
-            if piece:
-                paragraph(materials_line_plain(piece, marks), gap=8)
+        for piece in clean_material_rows(materials):
+            paragraph(materials_line_plain(piece, marks), gap=8)
         if marks:
             # Сноски: те же номера, что в тексте разделов.
             paragraph("Адреса материалов по сноскам:", gap=6)
@@ -1053,6 +1102,21 @@ def render_dossier_png(fields: dict, assets=None) -> list:
         ensure(120)
         y += 10
         paragraph(author, gap=0)
+        # v81 (`sign_from_ai`): линия подписи с самой подписью из ответа ИИ.
+        _first, sign = signature_parts(author)
+        ensure(120)
+        y += 26
+        if sign:
+            draw.text((render.MARGIN_X, y), sign,
+                      font=assets.fonts.get(34, "script"), fill=render.INK,
+                      anchor="la")
+        y += 44
+        draw.line((render.MARGIN_X, y, render.MARGIN_X + 360, y),
+                  fill=render.INK, width=2)
+        draw.text((render.MARGIN_X, y + 8), "подпись",
+                  font=assets.fonts.get(20, "body"), fill=render.MUTED,
+                  anchor="la")
+        y += 40
 
     pages.append(page)
     total = len(pages)
@@ -1170,6 +1234,21 @@ def stamp_data_uri() -> str:
                            attribute="stamp")
 
 
+def signature_parts(author: str) -> tuple:
+    """Первая строка «Разработал: …» и подпись из неё (v81, `sign_from_ai`).
+
+    Ответ ИИ даёт строку «Разработал: должность имя; дата; подпись» — третий
+    элемент и есть графа «подпись»: она печатается на линии подписи в HTML
+    и в PNG, а не остаётся пустой.
+    """
+    first = ""
+    if str(author or "").strip():
+        first = str(author).splitlines()[0].strip()
+    bits = [bit.strip() for bit in first.split(";")]
+    sign = bits[2] if len(bits) > 2 else ""
+    return first, sign
+
+
 def signature_hash(fields: dict) -> str:
     """Отпечаток страницы дела: SHA-256 содержимого разделов (v80).
 
@@ -1273,6 +1352,8 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
         ".sign .author { flex: 1 1 auto; }",
         ".sign .author div { margin: .2em 0; }",
         ".sign .pen { margin-top: 1.1em; border-bottom: 1px solid var(--ink); "
+        "font-family: 'Segoe Script', 'Comic Sans MS', cursive; "
+        "font-size: 1.12em; line-height: 1.5; "
         "min-width: 13em; height: 1.6em; }",
         ".sign .pen + .hint { color: var(--muted); font-size: .82em; }",
         ".sign .stamp { width: 132px; opacity: .92; }",
@@ -1327,10 +1408,8 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
     if materials:
         parts.append(f"<h2>{esc(SECTION_TITLES['materials'])}</h2>")
         parts.append('<ul class="materials">')
-        for piece in materials.split("\n"):
-            piece = piece.strip()
-            if piece:
-                parts.append(f"<li>{materials_line_html(piece, marks)}</li>")
+        for piece in clean_material_rows(materials):
+            parts.append(f"<li>{materials_line_html(piece, marks)}</li>")
         parts.append("</ul>")
     if marks:
         parts.append('<div class="notes">')
@@ -1347,7 +1426,7 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
             line = line.strip()
             if line:
                 parts.append(f"<div>{esc(line)}</div>")
-    parts.append('<div class="pen"></div>')
+    parts.append(f'<div class="pen">{esc(signature_parts(author)[1])}</div>')
     parts.append('<div class="hint">подпись</div>')
     parts.append("</div>")
     if stamp:
@@ -1398,6 +1477,70 @@ def inline_plain_html(line: str, marks: dict) -> str:
 CAPTION_LINK_RE = re.compile(
     r"^(?P<caption>[^:]{3,90}):\s*(?P<url>https?://[^\s]+)\s*$",
     re.IGNORECASE)
+
+
+#: v81 (`anchor_or_nothing`): строка «Подпись: домен» БЕЗ схемы — не ссылка,
+#: но домен нужен, чтобы узнать дубль материала, уже данного полной ссылкой.
+CAPTION_HOST_RE = re.compile(
+    r"^(?P<caption>[^:]{3,90}):\s*(?P<host>[A-Za-z0-9][A-Za-z0-9.-]*"
+    r"\.[A-Za-z]{2,})(?:/[^\s]*)?\s*$")
+
+
+def _domain(url: str) -> str:
+    """Домен адреса без схемы, `www.` и пути: `youtube.com/watch…` -> то же."""
+    bare = re.sub(r"^https?://", "", str(url or "").strip(), flags=re.IGNORECASE)
+    bare = re.sub(r"^www\.", "", bare, flags=re.IGNORECASE)
+    return bare.split("/")[0].strip().lower()
+
+
+def _row_link(row: str) -> tuple:
+    """Адрес строки материалов: (домен, есть полная ссылка)."""
+    for _anchor, url in link_pairs(row):
+        return _domain(url), True
+    match = CAPTION_LINK_RE.match(str(row or "").strip())
+    if match:
+        return _domain(match.group("url")), True
+    match = _LINK_RE.search(str(row or ""))
+    if match:
+        return _domain(match.group(0)), True
+    for pair in PAIR_ANY_RE.finditer(str(row or "")):
+        return _domain(pair.group(2)), bool(_SCHEME_RE.match(pair.group(2)))
+    match = CAPTION_HOST_RE.match(str(row or "").strip())
+    if match:
+        return _domain(match.group("host")), False
+    return "", False
+
+
+def clean_material_rows(materials: str) -> list:
+    """Строки «VI. МАТЕРИАЛЫ ДЕЛА» без дублей по домену (v81).
+
+    Полные ссылки принимаются все; строка с голым доменом убирается, если
+    материал того же домена уже принят полной ссылкой (или ранее строкой),
+    иначе остаётся текстом без ссылки. Строки без адреса не трогаем.
+    """
+    full: set = set()
+    for row in str(materials or "").split("\n"):
+        row = row.strip()
+        if not row:
+            continue
+        domain, is_full = _row_link(row)
+        if domain and is_full:
+            full.add(domain)
+    rows: list = []
+    taken: set = set(full)
+    for row in str(materials or "").split("\n"):
+        row = row.strip()
+        if not row:
+            continue
+        domain, is_full = _row_link(row)
+        if domain and not is_full and domain in taken:
+            # v81: дубль материала, уже данного полной ссылкой (замечание:
+            # «далее идут дубликаты 3. и 4. с skrinshoter.ru и youtube.com»).
+            continue
+        if domain:
+            taken.add(domain)
+        rows.append(row)
+    return rows
 
 
 def materials_line_html(line: str, marks: dict) -> str:

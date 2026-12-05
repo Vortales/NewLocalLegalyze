@@ -9373,6 +9373,19 @@ class MainWindow(QMainWindow):
             if total_parts > 1:
                 fields = merged
                 case.set_dossier(part_fields={})
+        # v81 (`destination_checked`): адресат дела — выбор прокурора из
+        # уточнений; строку ИИ клиент сверяет и при расхождении ставит выбор
+        # прокурора, предупреждая отметкой журнала и строкой статуса.
+        if fields:
+            choice = dossier.destination_from_texts(*case.prosecutor_texts())
+            directed = str(fields.get("directed", "") or "").strip()
+            if choice and dossier.destination_of(directed) != choice:
+                diag.event("gov.dossier.directed_corrected",
+                           got=directed, want=choice)
+                fields["directed"] = choice
+                self._set_status(
+                    "Дело: адресат исправлен на выбор прокурора — " + choice,
+                    THEME["accent"])
         folder = Path(str((case.dossier or {}).get("folder") or "")) \
             or self._gov_dossier_folder(case)
         prosecutor = self._dossier_prosecutor(case)

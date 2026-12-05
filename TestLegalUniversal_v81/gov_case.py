@@ -1113,6 +1113,37 @@ class GovCase:
         self.set_work_node(kind, clarify=data)
         return row
 
+    def prosecutor_texts(self) -> list:
+        """Собственные тексты прокурора дела (v81, `destination_checked`).
+
+        Ввод подэтапов и ответы уточнений всех раундов — то, что прокурор
+        написал САМ (в отличие от текстов ИИ): по ним клиент сверяет строку
+        «Дело направляется в:» и ставит выбор прокурора при расхождении.
+        """
+        texts: list = []
+
+        def add(value) -> None:
+            value = str(value or "").strip()
+            if value and value not in texts:
+                texts.append(value)
+
+        add(getattr(self, "own_decision", ""))
+        nodes: dict = {}
+        for key, node in (self.work_nodes or {}).items():
+            nodes[str(key)] = node or {}
+        for chain in self.work_chains or []:
+            for key, node in (chain.get("nodes") or {}).items():
+                nodes[f"2.{key}"] = node or {}
+        for key in sorted(nodes):
+            node = nodes[key]
+            add(node.get("input"))
+            clarify = node.get("clarify") or {}
+            for row in clarify.get("rounds") or []:
+                add(row.get("known"))
+                for answer in row.get("answers") or []:
+                    add(answer.get("text") or answer.get("own"))
+        return texts
+
     def set_clarify_answers(self, kind, answers, known: str = "") -> dict:
         """Ответы прокурора на вопросы раунда + свободный ввод (слой 2 окна).
 
