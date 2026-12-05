@@ -1341,7 +1341,8 @@ class PostanovlenieProkuroraDialog(QDialog):
         stage1_save = QVBoxLayout()
         stage1_save.setSpacing(2)
         self.stage1_save_caption = self._label(
-            ogp_stages.save_caption("1"), "Caption")
+            self._node_caption("1"), "Caption")
+        self.stage1_save_caption.setWordWrap(True)
         stage1_save.addWidget(self.stage1_save_caption)
         self.stage1_save = QPushButton("Сформировать")
         self.stage1_save.setToolTip(
@@ -1374,6 +1375,12 @@ class PostanovlenieProkuroraDialog(QDialog):
 
         self.plan_list = QListWidget()
         self.plan_list.setMinimumHeight(150)
+        # v80, пункт 5 обратной связи: строка подэтапа длинная («2.1 Об
+        # истребовании информации · PNG сформирован · уточнение: 1 раунд — …»),
+        # а область узкая — текст переносится по ширине окна, как в окне
+        # «Уточнение», а не обрезается.
+        self.plan_list.setWordWrap(True)
+        self.plan_list.setUniformItemSizes(False)
         self.plan_list.setToolTip(
             "Подэтапы активной цепочки. Подэтапы идут строго по порядку: "
             "следующий открывается после ответа ИИ по предыдущему.")
@@ -1455,8 +1462,9 @@ class PostanovlenieProkuroraDialog(QDialog):
         save2_row.setSpacing(8)
         step_save = QVBoxLayout()
         step_save.setSpacing(2)
-        self.step_save_caption = self._label(ogp_stages.save_caption("2.1"),
+        self.step_save_caption = self._label(self._node_caption("2.1"),
                                              "Caption")
+        self.step_save_caption.setWordWrap(True)
         step_save.addWidget(self.step_save_caption)
         self.step_save = QPushButton("Сформировать")
         self.step_save.setToolTip(
@@ -1485,7 +1493,8 @@ class PostanovlenieProkuroraDialog(QDialog):
         stage3_save = QVBoxLayout()
         stage3_save.setSpacing(2)
         self.stage3_save_caption = self._label(
-            ogp_stages.save_caption("3"), "Caption")
+            self._node_caption("3"), "Caption")
+        self.stage3_save_caption.setWordWrap(True)
         stage3_save.addWidget(self.stage3_save_caption)
         self.stage3_save = QPushButton("Сформировать")
         self.stage3_save.setToolTip(
@@ -1667,7 +1676,10 @@ class PostanovlenieProkuroraDialog(QDialog):
             node = case.work_node(f"2.{number}")
             answered = bool(str(node.get("answer", "") or "").strip())
             mark = "✓" if answered and node.get("done") else "•"
-            parts = [f"{mark} 2.{number}. {step.get('title', '')}"]
+            # v80, пункт 4.1: номер подэтапа показывается в нумерации режима
+            # («1.1» в постановлении прокурора), а внутри дела остаётся «2.N».
+            shown = modes.node_display(self.mode, f"2.{number}")
+            parts = [f"{mark} {shown}. {step.get('title', '')}"]
             if node.get("png"):
                 parts.append("PNG сформирован")
             elif answered:
@@ -1698,12 +1710,25 @@ class PostanovlenieProkuroraDialog(QDialog):
         number = case.work_step or case.next_work_step()
         self._select_plan_row(number)
 
+    def _node_caption(self, node) -> str:
+        """Подпись «Сформировать постановление для Этапа N» в нумерации режима.
+
+        v80, пункт 4.1: в постановлении прокурора цепочка по существу — «Этап
+        1», поэтому подпись читается как «…для Этапа 1.1»; в рассмотрении
+        обращения — как прежде («…для Этапа 2.1»). Номер внутри дела не
+        меняется (`gov_modes.node_display`).
+        """
+        return ogp_stages.save_caption(modes.node_display(self.mode, node))
+
     def _step_hint_text(self) -> str:
         case = self.case
         if not case.work_plan:
             return "Цепочки подэтапов пока нет."
         number = case.next_work_step()
         if not number:
+            if modes.is_decree(self.mode):
+                # v80: этапа итога по обращению нет — дальше формируют «Дело».
+                return ("Все подэтапы пройдены — можно формировать «Дело».")
             return "Все подэтапы пройдены — можно выполнять этап 3."
         state = ogp_stages.node_state(case, f"2.{number}")
         return state.get("hint", "")
@@ -1741,7 +1766,7 @@ class PostanovlenieProkuroraDialog(QDialog):
             ogp_stages.node_state(case, "3"),
             ogp_stages.save_caption("3"))
         if hasattr(self, "step_save_caption") and number:
-            self.step_save_caption.setText(ogp_stages.save_caption(f"2.{number}"))
+            self.step_save_caption.setText(self._node_caption(f"2.{number}"))
         if hasattr(self, "order_btn"):
             self.order_btn.setEnabled(bool(case.work_chains or case.work_plan))
         if not state and hasattr(self, "step_save"):

@@ -460,10 +460,17 @@ def _click(owner, label) -> bool:
 class WordWrapApiTests(unittest.TestCase):
     """Белый список v73 был утверждением о несуществующем API — исправлен."""
 
-    def test_white_list_names_only_the_label(self):
-        self.assertEqual(set(WORD_WRAP_CLASSES), {"QLabel"})
+    def test_white_list_names_only_widgets_that_have_the_api(self):
+        # v80: белый список пополнен `QListWidget` — перенос строк списка
+        # подэтапов цепочки (пункт 5 обратной связи). Метод у него есть:
+        # `setWordWrap` объявлен у `QListView` (`PyQt6/QtWidgets.pyi` 6.12.1,
+        # строка 5290), а `QListWidget` — наследник `QListView`. Правило v75
+        # сохранено: кнопок и галочек в списке нет — у `QAbstractButton`
+        # такого API не существует.
+        self.assertEqual(set(WORD_WRAP_CLASSES), {"QLabel", "QListWidget"})
         self.assertNotIn("QCheckBox", WORD_WRAP_CLASSES)
         self.assertNotIn("QRadioButton", WORD_WRAP_CLASSES)
+        self.assertNotIn("QPushButton", WORD_WRAP_CLASSES)
 
     def test_no_word_wrap_on_buttons_in_any_ui_module(self):
         for name in UI_MODULES:

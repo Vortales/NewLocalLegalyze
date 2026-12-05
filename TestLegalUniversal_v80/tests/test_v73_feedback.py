@@ -83,7 +83,16 @@ CLARIFY_21_2 = """===УТОЧНЕНИЕ ЭТАПА===
 #: QRadioButton 6222). Белый список v73 «QLabel + QCheckBox» закрепил
 #: несуществующий API, поэтому 1786 зелёных тестов соседствовали с падающим
 #: окном «Уточнение»: `widget.setWordWrap(True)` давал AttributeError.
-WORD_WRAP_CLASSES = frozenset({"QLabel"})
+#: v80 (пункт 5 обратной связи): строки списка подэтапов цепочки длинные
+#: («2.1 Об истребовании информации · PNG сформирован · уточнение: 1 раунд»),
+#: поэтому список переносит их по ширине окна — `QListWidget.setWordWrap`.
+#: Метод существует: он объявлен у `QListView` (сверка по
+#: `PyQt6/QtWidgets.pyi` 6.12.1: QLabel — 5020, QListView — 5290,
+#: QTableView — 7766, QTreeView — 8449), а `QListWidget` наследует
+#: `QListView`. Кнопки и галочки в списке по-прежнему запрещены:
+#: `QCheckBox`/`QRadioButton` наследуют `QAbstractButton`, у них ни
+#: `setWordWrap`, ни `wordWrap` нет (дефект v72–v74).
+WORD_WRAP_CLASSES = frozenset({"QLabel", "QListWidget"})
 
 #: Наши помощники, возвращающие QLabel: `_label`/`_field_label` из окон.
 WORD_WRAP_HELPERS = frozenset({"_label", "_field_label"})
