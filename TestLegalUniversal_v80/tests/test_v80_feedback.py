@@ -495,5 +495,37 @@ class Prompt146Tests(unittest.TestCase):
             self.assertNotIn("1.46", head)
 
 
+# --------------------------------------------------------------------------- #
+#  Выпуск: архив и отметки
+# --------------------------------------------------------------------------- #
+
+class ReleaseV80Tests(unittest.TestCase):
+    """Архив выпуска и версии (пункт 6, правила НАВИГАЦИИ)."""
+
+    ARCHIVE = ROOT / "TestLegalUniversal_v80_полная_версия.tar.gz"
+
+    def test_version_is_bumped(self):
+        self.assertIn('CURRENT_VERSION = "2.36.0"', _src("config.py"))
+
+    def test_archive_exists_and_carries_the_release(self):
+        self.assertTrue(self.ARCHIVE.is_file(),
+                        "нет архива TestLegalUniversal_v80_полная_версия.tar.gz")
+        import tarfile
+        with tarfile.open(self.ARCHIVE, "r:gz") as box:
+            names = set(box.getnames())
+        for wanted in ("TestLegalUniversal_v80/main.py",
+                       "TestLegalUniversal_v80/dossier.py",
+                       "TestLegalUniversal_v80/gov_modes.py",
+                       "TestLegalUniversal_v80/documents_menu.py",
+                       "TestLegalUniversal_v80/ИСПРАВЛЕНИЯ_v80.md",
+                       "TestLegalUniversal_v80/tests/test_v80_feedback.py"):
+            self.assertIn(wanted, names)
+        # Снимок базы и кэш в архив не едут (правило НАВИГАЦИИ).
+        for name in names:
+            self.assertNotIn("data/law_base", name)
+            self.assertNotIn("__pycache__", name)
+            self.assertFalse(name.endswith(".pyc"))
+
+
 if __name__ == "__main__":
     unittest.main()
