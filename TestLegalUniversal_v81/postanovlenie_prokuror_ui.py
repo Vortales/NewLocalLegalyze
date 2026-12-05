@@ -1266,6 +1266,13 @@ class PostanovlenieProkuroraDialog(QDialog):
         row.addWidget(self.recheck_btn)
         self.recheck_count = self._label("", "Caption")
         row.addWidget(self.recheck_count)
+        if modes.is_decree(self.mode):
+            # v81 (`no_intake_gap_round`): приёма обращения в надзорном
+            # режиме нет вовсе — ни отказа ИИ, куда можно войти вручную,
+            # ни повторной проверки обращения.
+            self.accept_btn.hide()
+            self.recheck_btn.hide()
+            self.recheck_count.hide()
         row.addStretch()
         self.ooc_hint = self._label("", "Caption")
         self.ooc_hint.setWordWrap(True)
@@ -2888,16 +2895,37 @@ class PostanovlenieProkuroraDialog(QDialog):
                 "Ответьте хотя бы на один вопрос или заполните слой «Что стало "
                 "известно» — пустой раунд отправлять не нужно.")
             return
+        # v81 (`one_round_before_chain`): ответы прокурора на вопросы
+        # полноты описания закрывают раунд 1 надзорного режима; следующим
+        # запросом идёт заявка цепочки постановлений, а не новое уточнение.
+        if modes.is_decree(self.mode) and str(kind) == "1":
+            self._send_gap_chains_request()
+            return
         self._send_clarify_request(kind)
 
     def _clarify_retry(self) -> None:
         """«Повторить уточнение»: та же заявка ещё раз (решение `cap5`)."""
         kind = self._clarify_kind()
-        if kind:
-            self._send_clarify_request(kind)
+        if not kind:
+            return
+        # v81: повтор раунда полноты надзорного режима — та же заявка
+        # проверки полноты (раунд 1), её отправляет `_intake_check`.
+        if modes.is_decree(self.mode) and str(kind) == "1":
+            self._intake_check()
+            return
+        self._send_clarify_request(kind)
 
     def _clarify_enough(self) -> None:
         """Стоп-кран окна — то же, что «Пропустить уточнение» в цепочке."""
+        # v81 (`one_round_before_chain`): стоп-кран раунда полноты в
+        # надзорном режиме — прокурор сказал «достаточно»: уходит заявка
+        # цепочки, окно закрывается, новый раунд не поднимается.
+        if modes.is_decree(self.mode) and str(self._clarify_kind()) == "1":
+            self._send_gap_chains_request()
+            window = getattr(self, "clarify_window", None)
+            if window is not None:
+                window.hide()
+            return
         self._skip_clarify()
         window = getattr(self, "clarify_window", None)
         if window is not None:
@@ -3679,6 +3707,64 @@ class PostanovlenieProkuroraDialog(QDialog):
         # прокурор не видел ни заявки, ни ответа. Теперь окно остаётся
         # открытым и ждёт ответ (`intake_pending`).
         self._mark_request_sent("Проверка ИИ")
+
+    def _send_gap_chains_request(self) -> None:
+        """v81 (`one_round_before_chain`): заявка цепочки после ответов.
+
+        Раунд 1 проверки полноты закрыт ответами прокурора (или стоп-краном),
+        поэтому следующим запросом уходит заявка цепочки постановлений
+        (`gap_request(round2=True)`): тот же путь отправки, что у проверки
+        обращения, — файл заявки, чистый чат и короткое сообщение.
+        """
+        raw = (self.texts["appeal_raw"].toPlainText().strip()
+               or str(self.case.appeal_raw or ""))
+        if not raw:
+            QMessageBox.information(
+                self, modes.text(self.mode, "tab_case"),
+                modes.text(self.mode, "situation_placeholder"))
+            return
+        self.case.appeal_raw = raw
+        self.cases.save(self.case)
+        text = cases.intake_request(
+            self.case, self.fields["author_name"].text().strip(),
+            mode=self.mode, round2=True)
+        folder = self.cases.folder(self.case.number)
+        try:
+            request_path = folder / "Проверка ситуации (цепочки, заявка).txt"
+            request_path.write_text(text, encoding="utf-8")
+            appeal_path = ai_request.write_appeal_file(
+                folder, raw, mode=self.mode)
+            record = pending_send.build_record(
+                kind="intake", request_text=text,
+                message_text=ai_request.intake_message(appeal_path.name,
+                                                       mode=self.mode),
+                appeal_path=str(appeal_path),
+                appeal_text=raw,
+                source_path=str(request_path),
+                case_number=str(self.case.number),
+                stage_kind=cases.STAGE_INTAKE,
+                stage_index=self.case.stage_number(cases.STAGE_INTAKE),
+                document_kind="gov",
+                node_kind="1",
+                title="Проверка ситуации №" + str(self.case.number))
+            mode, record = pending_send.enqueue(self._documents_root(), record)
+        except Exception:
+            diag.exception("ui.gov.gap.pending")
+            QMessageBox.warning(
+                self, "Не удалось сохранить заявку",
+                "Заявка на цепочку постановлений не сохранена, отправка "
+                "отменена.")
+            return
+        if mode != "saved":
+            self._note_deferred(record, mode, "ui.gov.gap.deferred")
+            return
+        self.intake_hint.setText(
+            "Ответы раунда полноты сохранены. Чат перезапустится и уйдёт "
+            "заявка цепочки постановлений; варианты цепочки появятся в "
+            "этой вкладке.")
+        self.intake_hint.setStyleSheet("color: #7c83ff; font-size: 11px;")
+        self.restart_requested.emit(record, str(request_path))
+        self._mark_request_sent("Цепочка после уточнения")
 
     def _note_deferred(self, record, mode: str, event: str) -> None:
         """Заявка встала в очередь, а не в активный слот отправки (v76).

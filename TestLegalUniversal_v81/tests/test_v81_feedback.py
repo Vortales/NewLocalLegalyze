@@ -266,5 +266,111 @@ class FibIdDocumentTests(unittest.TestCase):
         self.assertEqual(pdoc.doc_prefix_for("FIB").upper(), "FIB-ID")
 
 
+# --------------------------------------------------------------------------- #
+#  Блок 1: надзорный режим без приёма обращения
+#  (`no_intake_gap_round`, `one_round_before_chain`)
+# --------------------------------------------------------------------------- #
+
+def _method_of(filename: str, cls_name: str, name: str) -> str:
+    source = _src(filename)
+    cls = _class(source, cls_name)
+    for node in cls.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and node.name == name:
+            return ast.get_source_segment(source, node) or ""
+    raise AssertionError(f"метод {name} не найден в {filename}")
+
+
+class DecreeGapRequestTests(unittest.TestCase):
+    """Заявки надзорного режима: полнота описания, затем цепочка."""
+
+    def setUp(self):
+        self.case = gcases.GovCase(number=1, appeal_raw="описание ситуации")
+
+    def test_round1_checks_fullness_without_intake(self):
+        text = gcases.intake_request(self.case, "Jonathan Raine",
+                                     mode="decree")
+        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ПОЛНОТЫ ОПИСАНИЯ СИТУАЦИИ", text)
+        self.assertIn("===УТОЧНЕНИЕ ЭТАПА===", text)
+        self.assertIn("===КОНЕЦ УТОЧНЕНИЯ===", text)
+        self.assertIn("===ЦЕПОЧКИ ЭТАПА 2===", text)
+        # Приёма обращения нет: ни маркеров проверки, ни слова-решения.
+        self.assertNotIn("===ПРОВЕРКА ОБРАЩЕНИЯ===", text)
+        self.assertNotIn("Состояние:", text)
+        self.assertNotIn("Заявитель:", text)
+
+    def test_round2_carries_the_prosecutor_answers(self):
+        self.case.work_chains = [
+            {"letter": "A", "title": "путь", "why": "",
+             "steps": [{"n": 1, "kind": "шаг", "title": "шаг"}], "nodes": {}}]
+        self.case.work_plan = [{"n": 1, "title": "шаг"}]
+        self.case.set_clarify_answers(
+            "1", [{"n": 1, "question": "Когда произошло событие?",
+                   "own": "05.12.2026 21:00"}])
+        text = gcases.intake_request(self.case, "Jonathan Raine",
+                                     mode="decree", round2=True)
+        self.assertIn("ЗАЯВКА НА ЦЕПОЧКУ ПОСТАНОВЛЕНИЙ", text)
+        self.assertIn("Когда произошло событие?", text)
+        self.assertIn("05.12.2026 21:00", text)
+        self.assertIn("Новых вопросов НЕ", text)
+
+    def test_review_intake_is_untouched(self):
+        text = gcases.intake_request(self.case, "Jonathan Raine")
+        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)", text)
+        self.assertIn("Состояние:", text)
+
+
+class DecreeGapWiringTests(unittest.TestCase):
+    """Клиент: диспетчер ответа, раунд вопросов, папки режима."""
+
+    def test_intake_dispatches_to_gap_before_intake_markers(self):
+        source = _method_of("main.py", "MainWindow", "_apply_gov_intake")
+        gap_at = source.find("_apply_gov_gap")
+        block_at = source.find("has_intake_block")
+        self.assertGreater(gap_at, 0)
+        self.assertLess(gap_at, block_at)
+
+    def test_gap_handler_has_no_intake_document(self):
+        source = _method_of("main.py", "MainWindow", "_apply_gov_gap")
+        self.assertIn("parse_questions", source)
+        self.assertIn("split_chains", source)
+        self.assertIn("apply_clarify_answer", source)
+        self.assertIn("apply_chains", source)
+        self.assertIn("show_clarify", source)
+        self.assertNotIn("_auto_document_request", source)
+        self.assertNotIn("apply_intake", source)
+
+    def test_intake_store_and_folders_follow_the_window_mode(self):
+        intake = _method_of("main.py", "MainWindow", "_apply_gov_intake")
+        self.assertIn('_document_case_store(getattr(self, "_gov_mode", ""))',
+                      intake)
+        folder = _method_of("main.py", "MainWindow", "_gov_answer_folder")
+        self.assertIn('mode=str(getattr(self, "_gov_mode", "") or "")', folder)
+
+    def test_ui_sends_chains_request_after_gap_answers(self):
+        send = _method_of("postanovlenie_prokuror_ui.py",
+                          "PostanovlenieProkuroraDialog",
+                          "_clarify_send_answers")
+        self.assertIn("_send_gap_chains_request", send)
+        enough = _method_of("postanovlenie_prokuror_ui.py",
+                            "PostanovlenieProkuroraDialog", "_clarify_enough")
+        self.assertIn("_send_gap_chains_request", enough)
+        retry = _method_of("postanovlenie_prokuror_ui.py",
+                           "PostanovlenieProkuroraDialog", "_clarify_retry")
+        self.assertIn("_intake_check", retry)
+
+    def test_gap_chains_request_is_round2(self):
+        source = _method_of("postanovlenie_prokuror_ui.py",
+                            "PostanovlenieProkuroraDialog",
+                            "_send_gap_chains_request")
+        self.assertIn("round2=True", source)
+        self.assertIn("Проверка ситуации (цепочки, заявка).txt", source)
+
+    def test_decree_hides_the_intake_buttons(self):
+        source = _src("postanovlenie_prokuror_ui.py")
+        self.assertIn("self.accept_btn.hide()", source)
+        self.assertIn("self.recheck_btn.hide()", source)
+
+
 if __name__ == "__main__":
     unittest.main()

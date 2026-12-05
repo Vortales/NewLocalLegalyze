@@ -7981,6 +7981,61 @@ class MainWindow(QMainWindow):
         self._doc_settle_count = count
         return count >= max(1, int(need))
 
+    def _apply_gov_gap(self, text) -> bool:
+        """v81 (`no_intake_gap_round`): ответ проверки полноты описания.
+
+        Либо блок вопросов прокурору (раунд 1 уточнений узла «1» — окно
+        «Уточнение» открывается сам), либо готовые цепочки постановлений.
+        Ни решения о приёме, ни постановления этапа, ни PNG: надзорный режим
+        начинает работу сразу с цепи по существу.
+        """
+        import ogp_chain
+        text = str(text or "")
+        answer_text = pgov.extract_ai_answer(
+            text, str(getattr(self, "_gov_intake_text", "") or ""),
+            want="intake") or text
+        questions = ogp_chain.parse_questions(answer_text)
+        chains = ogp_stages.split_chains(answer_text)
+        if not questions and not chains:
+            diag.event("gov.gap.incomplete", chars=len(text))
+            return True                     # опрос продолжается
+        self._gov_intake_handled = text
+        self._gov_intake_watch_stop()
+        self._pending_answer_received("1")
+        store = self._document_case_store(getattr(self, "_gov_mode", ""))
+        case = store.find(self._gov_intake_case)
+        if case is None:
+            case = store.open_or_create(
+                getattr(self, "_gov_intake_appeal", "") or self._gov_intake_text)
+        case.set_work_node(
+            "1", input=str(case.appeal_raw or ""),
+            answer=str(answer_text or text), done=bool(chains),
+            when=datetime.now().strftime("%d.%m.%Y %H:%M"))
+        if questions and not chains:
+            case.apply_clarify_answer("1", answer_text, raw=text)
+            diag.event("gov.gap.questions", count=len(questions),
+                       case=case.number)
+        if chains:
+            case.apply_chains(chains)
+            diag.event("gov.gap.chains", count=len(chains),
+                       case=case.number)
+        store.save(case)
+        try:
+            folder = store.folder(case.number)
+            (folder / "Проверка ситуации.txt").write_text(
+                text.replace("\r\n", "\n"), encoding="utf-8")
+        except Exception:
+            diag.exception("gov.gap.save_answer")
+        dialog = getattr(self, "_gov_dialog", None)
+        if dialog is not None:
+            try:
+                if questions and not chains:
+                    dialog.show_clarify("1")
+                dialog.refresh_case(case)
+            except Exception:
+                diag.exception("gov.gap.dialog")
+        return True
+
     def _apply_gov_intake(self, text):
         """Ответ ИИ на проверку обращения: состояние дела + подсказка.
 
@@ -7991,6 +8046,16 @@ class MainWindow(QMainWindow):
         распознано, ответ всё равно сохраняется в дело, чтобы прокурор видел
         его в «Проверке обращения.txt», а не искал в чате.
         """
+        # v81 (`no_intake_gap_round`): в надзорном режиме ответ первого
+        # запроса разбирает `_apply_gov_gap` — без приёма и без документа;
+        # служебного блока проверки обращения в нём нет, поэтому диспетчер
+        # стоит ДО проверки маркеров приёма.
+        try:
+            import gov_modes as _gmodes
+            if _gmodes.is_decree(getattr(self, "_gov_mode", "")):
+                return self._apply_gov_gap(text)
+        except Exception:
+            diag.exception("gov.gap.dispatch")
         if not pgov.has_intake_block(text):
             return False
         if getattr(self, "_gov_intake_handled", None) == text:
@@ -8042,7 +8107,7 @@ class MainWindow(QMainWindow):
         # v65 (`keep_draft`): ответ этапа 1 разобран — сохранённая заявка
         # больше не нужна, «Повторить отправку» гаснет.
         self._pending_answer_received("1")
-        store = self._document_case_store()
+        store = self._document_case_store(getattr(self, "_gov_mode", ""))
         case = store.find(self._gov_intake_case)
         if case is None:
             case = store.open_or_create(
@@ -8544,7 +8609,11 @@ class MainWindow(QMainWindow):
             if case is not None and case.new_numbering():
                 base = dl.normalize_base(case.doc_base)
                 if base:
-                    target = dl.case_dir(root, case.number, base)
+                    # v81: папка ответа узла — в режиме окна («Постановление
+                    # прокурора №N», а не «Обращение №N»).
+                    target = dl.case_dir(
+                        root, case.number, base,
+                        mode=str(getattr(self, "_gov_mode", "") or ""))
                     target.mkdir(parents=True, exist_ok=True)
                     return target
         except Exception:

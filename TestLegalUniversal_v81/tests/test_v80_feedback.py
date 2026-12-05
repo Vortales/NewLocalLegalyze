@@ -404,10 +404,15 @@ class ProsecutorDecreeModeTests(unittest.TestCase):
         case = gcases.GovCase(number=9, appeal_raw="прокурор описал ситуацию")
         text = gcases.intake_request(case, "Jonathan Raine",
                                      mode=modes.MODE_DECREE)
-        self.assertIn("ЗАЯВКА НА РАССМОТРЕНИЕ ОПИСАНИЯ СИТУАЦИИ", text)
+        # v81 (`no_intake_gap_round`): приёма обращения в надзорном режиме
+        # нет — заявка говорит о проверке полноты описания ситуации.
+        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ПОЛНОТЫ ОПИСАНИЯ СИТУАЦИИ", text)
         self.assertIn("Описание ситуации.txt", text)
-        # Служебные маркеры ответа не меняются: их читает разбор клиента.
+        # Служебные маркеры цепочки не меняются: их читает разбор клиента.
         self.assertIn(ogp_stages.CHAIN_START, text)
+        # Маркеров приёма обращения в надзорной заявке больше нет.
+        self.assertNotIn("===ПРОВЕРКА ОБРАЩЕНИЯ===", text)
+        self.assertNotIn("Состояние:", text)
         review = gcases.intake_request(case, "Jonathan Raine")
         self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ", review)
 

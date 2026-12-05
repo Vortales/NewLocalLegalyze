@@ -267,7 +267,10 @@ class V65AlwaysReloadTests(unittest.TestCase):
         """
         ui = _src("postanovlenie_prokuror_ui.py")
         self.assertNotIn("send_in_chat", ui)
-        self.assertEqual(ui.count("self.restart_requested.emit"), 5)
+        # v81 (`one_round_before_chain`): шестой отправитель — заявка
+        # цепочки постановлений надзорного режима после раунда полноты
+        # (`_send_gap_chains_request`); правило одного сообщения сохранено.
+        self.assertEqual(ui.count("self.restart_requested.emit"), 6)
         for name, end in (("def _send_clarify_request", "def _send_adaptive_request"),
                           ("def _send_adaptive_request", "def _skip_clarify")):
             block = _block(ui, name, end)
