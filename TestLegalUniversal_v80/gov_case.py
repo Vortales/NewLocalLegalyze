@@ -1664,7 +1664,9 @@ class GovCase:
             number = int(step.get("n") or 0)
             if not number:
                 continue
-            node = self.work_nodes.get(f"2.{number}") or {}
+            # Узлы подэтапов живут внутри варианта цепочки, поэтому читаем
+            # их штатным `work_node`, а не из словаря `work_nodes`.
+            node = self.work_node(f"2.{number}") or {}
             if (node.get("done") and not node.get("stale")
                     and str(node.get("answer", "") or "").strip()):
                 last = node
