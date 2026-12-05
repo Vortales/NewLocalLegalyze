@@ -1648,24 +1648,62 @@ class GovCase:
         return bool(str(row.get("png", "") or "").strip()
                     and str(row.get("html", "") or "").strip())
 
-    def dossier_due(self) -> bool:
-        """Пора собрать дело: этап 3 пройден, а дело ещё не напечатано.
+    def dossier_last_node(self) -> dict:
+        """Ответ последнего постановления дела (v80, решение `ai_decides`).
 
-        Решение пользователя `after_stage3`: дело — финал работы по
-        обращению, оно идёт ПОСЛЕ итогового постановления этапа 3. Узел
-        «устарел» (прокурор изменил «Что стало известно» после ответа ИИ) —
-        дело не собирается: сначала новый ответ этапа 3.
+        В рассмотрении обращения это итоговое постановление этапа 3; в
+        постановлении прокурора этапа итога нет, поэтому последним считается
+        последний пройденный подэтап цепочки по существу.
         """
         node3 = self.work_nodes.get("3") or {}
-        if not node3.get("done") or node3.get("stale"):
+        if (node3.get("done") and not node3.get("stale")
+                and str(node3.get("answer", "") or "").strip()):
+            return node3
+        last: dict = {}
+        for step in self.work_plan or []:
+            number = int(step.get("n") or 0)
+            if not number:
+                continue
+            node = self.work_nodes.get(f"2.{number}") or {}
+            if (node.get("done") and not node.get("stale")
+                    and str(node.get("answer", "") or "").strip()):
+                last = node
+        return last
+
+    def dossier_due(self) -> bool:
+        """Пора собрать дело: последнее постановление получено (v72, v80).
+
+        Решение пользователя `after_stage3`: в рассмотрении обращения дело —
+        финал работы, оно идёт ПОСЛЕ итогового постановления этапа 3. Узел
+        «устарел» (прокурор изменил «Что стало известно» после ответа ИИ) —
+        дело не собирается: сначала новый ответ этапа 3.
+
+        v80 (решение `ai_decides`): нужность «Дела» указывает ИИ строкой
+        «ИТОГОВОЕ ДЕЛО: …» в ответе последнего постановления — при наличии
+        уголовной ответственности или иной необходимости. Признак «не нужно»
+        закрывает сборку в обоих режимах; в постановлении прокурора этапа
+        итога нет, поэтому последним постановлением считается последний
+        пройденный подэтап цепочки (`dossier_last_node`).
+        """
+        if str((self.dossier or {}).get("need", "") or "").strip() == "no":
             return False
-        if not str(node3.get("answer", "") or "").strip():
+        if self.dossier_printed():
             return False
-        return not self.dossier_printed()
+        node = self.dossier_last_node()
+        return bool(node)
 
     def dossier_retry_allowed(self) -> bool:
         """Повтор заявки дела ещё не исчерпан (один автоповтор, как у плана)."""
         return int((self.dossier or {}).get("retry") or 0) < 1
+
+    def dossier_clarify_allowed(self) -> bool:
+        """«Дело-уточнение» ещё не запрашивалось по этому делу (v80).
+
+        Решение `auto_node_same_number`: уточнение — автоматический узел при
+        нехватке разделов или прямых ссылок, номер дела тот же. Ровно один
+        автозапрос на дело, чтобы не петлять на неполных материалах.
+        """
+        return int((self.dossier or {}).get("clarify") or 0) < 1
 
     def add_dossier_history(self, row: dict) -> list:
         """Журнал сборок дела: номер, дата, PNG, HTML (для `-01`, `-02`, …)."""

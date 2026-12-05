@@ -9166,15 +9166,28 @@ class MainWindow(QMainWindow):
         окно «Постановления» (список строится по папкам с .png), и в архив
         версий, а страницы постановлений не смешиваются со страницами дела.
         """
+        # v80 (пункт 4.1): дело постановления прокурора лежит в папке его
+        # режима («Постановление прокурора №N/0001»), дело рассмотрения
+        # обращения — как прежде («Обращение №N/0001»).
+        mode = str(getattr(self, "_gov_mode", "") or "")
         try:
             base = dl.case_dir(self._documents_root(), case.number,
-                               getattr(case, "doc_base", ""))
-            return base / "Дело — итог по обращению"
+                               getattr(case, "doc_base", ""), mode=mode)
         except Exception:
             diag.exception("gov.dossier.folder")
-            return Path(self._documents_root()) / f"Обращение №{case.number}"
+            base = Path(self._documents_root()) / f"Обращение №{case.number}"
+        caption = "Дело — итог по обращению"
+        try:
+            import gov_modes as gmodes
+            if gmodes.is_decree(mode):
+                caption = "Дело — итог по постановлению"
+        except Exception:
+            diag.exception("gov.dossier.folder_mode")
+        return base / caption
 
-    def _gov_dossier_request(self, case, node_kind: str = "3") -> bool:
+    def _gov_dossier_request(self, case, node_kind: str = "3",
+                             part: int = 1, parts: int = 0,
+                             number: str = "") -> bool:
         """Заявка на итоговое «Дело» (v72, решение пользователя `ai_like_now`).
 
         Текст дела пишет ИИ — так же, как постановления: заявка уходит файлом в
@@ -9189,18 +9202,50 @@ class MainWindow(QMainWindow):
             if case is None or not case.dossier_due():
                 return False
             root = self._documents_root()
+            window_mode = str(getattr(self, "_gov_mode", "") or "")
             # v78: имя прокурора — цепочкой (`template_first`), номер дела —
             # сквозной по журналу дел (`global_seq`).
             prosecutor = self._dossier_prosecutor(case)
-            number = self._dossier_number(case, prosecutor)
+            # v80: номер может прийти явно — у частей и у «Дела-уточнения» он
+            # один и тот же (решения `fixed_parts_by_size`,
+            # `auto_node_same_number`).
+            number = str(number or "").strip() \
+                or self._dossier_number(case, prosecutor)
+            # v80 (решение `fixed_parts_by_size`): объём материалов цепочки
+            # решает, сколько заявок-частей уйдёт; по умолчанию — одна.
+            if not parts:
+                try:
+                    parts = dossier.parts_for_volume(
+                        dossier.case_material_volume(case))
+                except Exception:
+                    diag.exception("gov.dossier.parts_volume")
+                    parts = 1
+            parts = max(1, min(int(parts or 1), 3))
+            part = max(1, min(int(part or 1), parts))
             folder = self._gov_dossier_folder(case)
             folder.mkdir(parents=True, exist_ok=True)
-            request_text = dossier.dossier_request(case, prosecutor,
-                                                   number=number)
-            request_path = folder / "Заявка (итоговое дело).txt"
+            request_text = dossier.dossier_request(
+                case, prosecutor, number=number, part=part, parts=parts,
+                mode=window_mode)
+            request_name = ("Заявка (итоговое дело).txt" if parts <= 1
+                            else f"Заявка (дело, часть {part} из {parts}).txt")
+            request_path = folder / request_name
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
                 folder, str(case.appeal_raw or ""))
+            # v80 (пункт 4.1): в постановлении прокурора дело собирается по
+            # описанию ситуации на этапе 1, а не по обращению на этапе 3.
+            try:
+                import gov_modes as gmodes
+                decree = gmodes.is_decree(window_mode)
+                stage_kind = (pcases.STAGE_MEASURE if decree
+                              else pcases.STAGE_CLOSE)
+                doc_type = ("Дело по постановлению" if decree
+                            else "Дело по обращению")
+                case_word = gmodes.text(window_mode, "case_word")
+            except Exception:
+                decree, stage_kind = False, pcases.STAGE_CLOSE
+                doc_type, case_word = "Дело по обращению", "Обращение"
             record = psend.build_record(
                 kind="dossier",
                 request_text=request_text,
@@ -9210,28 +9255,33 @@ class MainWindow(QMainWindow):
                 appeal_text=str(case.appeal_raw or ""),
                 source_path=str(request_path),
                 case_number=str(case.number),
-                stage_kind=pcases.STAGE_CLOSE,
-                stage_index=case.stage_number(pcases.STAGE_CLOSE),
-                doc_type="Дело по обращению",
+                stage_kind=stage_kind,
+                stage_index=case.stage_number(stage_kind),
+                doc_type=doc_type,
                 document_kind="gov",
                 node_kind=node_kind,
-                title=f"Итоговое дело · Обращение №{case.number}")
+                title=f"Итоговое дело · {case_word} №{case.number}")
             mode, record = psend.enqueue(root, record)
             if mode == "duplicate":
                 diag.event("gov.dossier.duplicate", case=str(case.number))
                 return False
             case.set_dossier(request=request_text, folder=str(folder),
-                             number=number,
+                             number=number, part=part, parts=parts,
                              when=datetime.now().strftime("%d.%m.%Y %H:%M"),
                              stale=False)
-            self._document_case_store().save(case)
+            self._document_case_store(window_mode).save(case)
             diag.event("gov.dossier.queued", mode=mode,
                        chars=len(request_text), case=str(case.number),
                        number=number, prosecutor=prosecutor[:60],
+                       part=int(part), parts=int(parts),
+                       window_mode=window_mode,
                        queue=psend.queue_len(root))
             if mode == "queued":
-                self._set_status("Итоговое дело: заявка в очереди — уйдёт сразу "
-                                 "после текущего запроса", THEME["accent"])
+                self._set_status(
+                    "Итоговое дело: заявка в очереди — уйдёт сразу "
+                    "после текущего запроса"
+                    + (f" (часть {part} из {parts})" if parts > 1 else ""),
+                    THEME["accent"])
                 return False
             self._on_pending_send_restart(record, str(request_path))
             return True
@@ -9262,7 +9312,7 @@ class MainWindow(QMainWindow):
             diag.exception("gov.dossier.retry_answer_file")
         case.set_dossier(retry=int((case.dossier or {}).get("retry") or 0) + 1)
         try:
-            self._document_case_store().save(case)
+            self._document_case_store(self._gov_mode).save(case)
         except Exception:
             diag.exception("gov.dossier.retry_save")
         diag.event("gov.dossier.retry", chars=len(saved_text or ""),
@@ -9294,10 +9344,42 @@ class MainWindow(QMainWindow):
         if case is None:
             diag.event("gov.dossier.no_case", node=node_kind)
             return True
+        row = dict(case.dossier or {})
+        # v80 (решение `fixed_parts_by_size`): ответ части сливается с уже
+        # полученными; печать — только когда пришла последняя часть.
+        total_parts = max(1, int(row.get("parts") or 1))
+        current_part = max(1, int(row.get("part") or 1))
+        if fields:
+            merged = dossier.merge_dossier_fields(
+                row.get("part_fields") or {}, fields)
+            case.set_dossier(part_fields=merged)
+            if str(row.get("clarify_pending") or ""):
+                # Ответ «Дела-уточнения» получен — флаг снимается, а номер
+                # остаётся прежним (решение `auto_node_same_number`).
+                case.set_dossier(clarify_pending=False)
+            if current_part < total_parts:
+                try:
+                    self._document_case_store(self._gov_mode).save(case)
+                except Exception:
+                    diag.exception("gov.dossier.part_save")
+                self._set_status(
+                    f"Дело {str(row.get('number') or '')}: часть "
+                    f"{current_part} из {total_parts} получена — уходит "
+                    "заявка следующей части", THEME["accent"])
+                self._gov_dossier_request(
+                    case, node_kind=node_kind, part=current_part + 1,
+                    parts=total_parts, number=str(row.get("number") or ""))
+                return True
+            if total_parts > 1:
+                fields = merged
+                case.set_dossier(part_fields={})
         folder = Path(str((case.dossier or {}).get("folder") or "")) \
             or self._gov_dossier_folder(case)
         prosecutor = self._dossier_prosecutor(case)
-        if not str(fields.get("number", "") or "").strip():
+        # v80: номер у частей и у уточнения один — берём назначенный заявке.
+        if str(row.get("number") or "").strip():
+            fields["number"] = str(row["number"]).strip()
+        elif not str(fields.get("number", "") or "").strip():
             fields["number"] = self._dossier_number(case, prosecutor)
         # v78 (решение `restore_links`): ИИ вернул в «VI. МАТЕРИАЛЫ ДЕЛА»
         # голые домены («skrinshoter.ru», «youtube.com») вместо ссылок
@@ -9353,7 +9435,7 @@ class MainWindow(QMainWindow):
             "png": str(png_paths[0]) if png_paths else "",
             "html": str(html_path)})
         try:
-            store.save(case)
+            self._document_case_store(self._gov_mode).save(case)
         except Exception:
             diag.exception("gov.dossier.save")
         links = len(fields.get("materials_links") or [])
@@ -9375,10 +9457,97 @@ class MainWindow(QMainWindow):
                 dialog.refresh_case(case)
             except Exception:
                 diag.exception("gov.dossier.refresh")
+        # v80 (решение `auto_node_same_number`): пробелы самопроверки сами
+        # поднимают «Дело-уточнение» с тем же номером — ИИ вернёт прямые
+        # ссылки и недостающие разделы, а страница и PNG пересоберутся из
+        # нового ответа. Ровно один автозапрос на дело.
+        if (fields and dossier.dossier_clarify_due(notes)
+                and case.dossier_clarify_allowed()
+                and not str(row.get("clarify_pending") or "")):
+            case.set_dossier(clarify=int(row.get("clarify") or 0) + 1,
+                             clarify_pending=True)
+            try:
+                self._document_case_store(self._gov_mode).save(case)
+            except Exception:
+                diag.exception("gov.dossier.clarify_save")
+            sent = self._gov_dossier_clarify(
+                case, node_kind=node_kind,
+                number=str(fields.get("number") or ""))
+            if sent:
+                self._set_status(
+                    f"Дело {fields.get('number', '')} собрано с замечаниями — "
+                    "ушло «Дело-уточнение»: ИИ вернёт прямые ссылки и "
+                    "недостающие разделы, страница и PNG пересоберутся",
+                    "#f59e0b")
         # v76 (решение пользователя `queue_fix`): очередь поднимается и после
         # ответа по «Делу» — за ним может стоять заявка уточнения.
         self._drain_pending_queue()
         return True
+
+    def _gov_dossier_clarify(self, case, node_kind: str = "3",
+                             number: str = "") -> bool:
+        """Заявка «Дело-уточнение»: тот же номер, прямые ссылки (v80).
+
+        Решение `auto_node_same_number`: уточнение не открывает новое дело —
+        оно дополняет напечатанное, поэтому номер делопроизводства передаётся
+        явным, а после ответа HTML и PNG пересобираются в той же папке.
+        """
+        try:
+            window_mode = str(getattr(self, "_gov_mode", "") or "")
+            row = dict(case.dossier or {})
+            fields = {key: str(row.get(key, "") or "")
+                      for key in dossier.SECTION_KEYS}
+            notes = dossier.check_dossier(fields, case)
+            request_text = dossier.dossier_clarify_request(
+                case, fields, notes, number, mode=window_mode)
+            folder = Path(str(row.get("folder") or "")) \
+                or self._gov_dossier_folder(case)
+            folder.mkdir(parents=True, exist_ok=True)
+            request_path = folder / "Заявка (дело-уточнение).txt"
+            request_path.write_text(request_text, encoding="utf-8")
+            appeal_path = ai_request.write_appeal_file(
+                folder, str(case.appeal_raw or ""))
+            try:
+                import gov_modes as gmodes
+                decree = gmodes.is_decree(window_mode)
+                stage_kind = (pcases.STAGE_MEASURE if decree
+                              else pcases.STAGE_CLOSE)
+                case_word = gmodes.text(window_mode, "case_word")
+            except Exception:
+                stage_kind, case_word = pcases.STAGE_CLOSE, "Обращение"
+            record = psend.build_record(
+                kind="dossier",
+                request_text=request_text,
+                message_text=ai_request.document_message(
+                    request_path.name, appeal_path.name),
+                appeal_path=str(appeal_path),
+                appeal_text=str(case.appeal_raw or ""),
+                source_path=str(request_path),
+                case_number=str(case.number),
+                stage_kind=stage_kind,
+                stage_index=case.stage_number(stage_kind),
+                doc_type="Дело-уточнение",
+                document_kind="gov",
+                node_kind=node_kind,
+                title=f"Дело-уточнение · {case_word} №{case.number}")
+            mode, record = psend.enqueue(self._documents_root(), record)
+            if mode == "duplicate":
+                diag.event("gov.dossier.clarify_duplicate",
+                           case=str(case.number))
+                return False
+            case.set_dossier(request=request_text, folder=str(folder),
+                             number=number)
+            self._document_case_store(window_mode).save(case)
+            diag.event("gov.dossier.clarify_queued", mode=mode,
+                       number=number, chars=len(request_text),
+                       case=str(case.number))
+            if mode == "queued":
+                return True
+            self._on_pending_send_restart(record, str(request_path))
+            return True
+        except Exception:
+            diag.exception("gov.dossier.clarify")
+            return False
 
     def _open_dossier_page(self, path) -> bool:
         """Открыть страницу дела системным браузером (решение `system_browser`)."""
@@ -9687,6 +9856,15 @@ class MainWindow(QMainWindow):
                                     doc_number=doc.get("doc_number", ""),
                                     png=str(main_paths[0]) if main_paths else "",
                                     verdict=verdict)
+            # v80 (решение `ai_decides`): нужно ли итоговое «Дело», говорит ИИ
+            # строкой «ИТОГОВОЕ ДЕЛО: …» в ответе постановления — при наличии
+            # уголовной ответственности или иной необходимости. Клиент лишь
+            # показывает кнопку и узел по этому признаку.
+            need = dossier.dossier_needed_from_answer(
+                answer_text or saved_text)
+            if need:
+                case.set_dossier(need=need)
+                diag.event("gov.dossier.need", need=need, node=node_kind)
             # v66: постановление узла получено — автоматический запрос по этому
             # узлу больше не нужен (ровно один на завершение, без петель).
             # v67 (находка 1): запись отложенной отправки к этому моменту уже
