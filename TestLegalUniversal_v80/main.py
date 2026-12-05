@@ -8669,13 +8669,13 @@ class MainWindow(QMainWindow):
                 json.dumps({"поля": doc.to_dict()}, ensure_ascii=False, indent=2),
                 encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(case.appeal_raw or ""))
+                folder, str(case.appeal_raw or ""), mode=self._gov_mode)
             record = psend.build_record(
                 kind="document",
                 role=psend.ROLE_AUTO_DOCUMENT,
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self._gov_mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -9232,7 +9232,7 @@ class MainWindow(QMainWindow):
             request_path = folder / request_name
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(case.appeal_raw or ""))
+                folder, str(case.appeal_raw or ""), mode=self._gov_mode)
             # v80 (пункт 4.1): в постановлении прокурора дело собирается по
             # описанию ситуации на этапе 1, а не по обращению на этапе 3.
             try:
@@ -9250,7 +9250,7 @@ class MainWindow(QMainWindow):
                 kind="dossier",
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self._gov_mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -9506,7 +9506,7 @@ class MainWindow(QMainWindow):
             request_path = folder / "Заявка (дело-уточнение).txt"
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(case.appeal_raw or ""))
+                folder, str(case.appeal_raw or ""), mode=self._gov_mode)
             try:
                 import gov_modes as gmodes
                 decree = gmodes.is_decree(window_mode)
@@ -9519,7 +9519,7 @@ class MainWindow(QMainWindow):
                 kind="dossier",
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self._gov_mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(case.appeal_raw or ""),
                 source_path=str(request_path),

@@ -585,13 +585,22 @@ class ProsecutorProfileUntouchedTests(unittest.TestCase):
         cls.source = _src(PROKUROR_UI)
         cls.form = _code(cls.source, PROKUROR_PROFILE)
 
-    def test_profile_is_identical_to_v78(self):
+    def test_profile_is_identical_to_v78_except_mode_arguments(self):
+        # v80 (пункт 4.1): профиль «Этап X» окна Прокурора не менялся, кроме
+        # режимных аргументов файлов заявок — в постановлении прокурора
+        # вложение называется «Описание ситуации.txt», а сообщение говорит о
+        # ситуации. Пин усилен: если убрать режимные аргументы, метод обязан
+        # побайтово совпасть с v78 — значит, больше в нём не тронуто ничего.
         previous = (REPO / "TestLegalUniversal_v78" / PROKUROR_UI)
         if not previous.is_file():
             self.skipTest("папка v78 недоступна в этой копии")
-        self.assertEqual(
-            _code(previous.read_text(encoding="utf-8"), PROKUROR_PROFILE),
-            self.form, "профиль «Этап X» окна Прокурора изменён")
+        current = _code(_src(PROKUROR_UI), PROKUROR_PROFILE)
+        self.assertIn(", mode=self.mode", current)
+        self.assertEqual(current.replace(", mode=self.mode", ""),
+                         _code(previous.read_text(encoding="utf-8"),
+                               PROKUROR_PROFILE),
+                         "профиль «Этап X» окна Прокурора изменён сильнее, "
+                         "чем режимные аргументы файлов заявок")
 
     def test_no_polish_checkbox_leaked_into_the_prosecutor_window(self):
         self.assertNotIn("cb_polish", self.source)

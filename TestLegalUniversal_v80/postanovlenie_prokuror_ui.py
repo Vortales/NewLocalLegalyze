@@ -1095,7 +1095,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 json.dumps({"поля": doc.to_dict()}, ensure_ascii=False, indent=2),
                 encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(self.case.appeal_raw or ""))
+                folder, str(self.case.appeal_raw or ""), mode=self.mode)
             self.chat_txt_path = str(request_path)
             self.appeal_txt_path = str(appeal_path)
             self.png_paths = []
@@ -1104,7 +1104,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 kind="document",
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self.mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(self.case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -1919,12 +1919,12 @@ class PostanovlenieProkuroraDialog(QDialog):
                 cases.reorder_request(self.case, self._prosecutor_name()),
                 encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(self.case.appeal_raw or ""))
+                folder, str(self.case.appeal_raw or ""), mode=self.mode)
             record = pending_send.build_record(
                 kind="document",
                 request_text=request_path.read_text(encoding="utf-8"),
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self.mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(self.case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -2009,7 +2009,7 @@ class PostanovlenieProkuroraDialog(QDialog):
             request_path = folder / cases.clarify_request_name(kind, rounds)
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(self.case.appeal_raw or ""))
+                folder, str(self.case.appeal_raw or ""), mode=self.mode)
             self.chat_txt_path = str(request_path)
             self.appeal_txt_path = str(appeal_path)
             self.png_paths = []
@@ -2018,7 +2018,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 kind="clarify",
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self.mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(self.case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -2097,7 +2097,7 @@ class PostanovlenieProkuroraDialog(QDialog):
             request_path = folder / "Адаптация цепочки (заявка).txt"
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
-                folder, str(self.case.appeal_raw or ""))
+                folder, str(self.case.appeal_raw or ""), mode=self.mode)
             self.chat_txt_path = str(request_path)
             self.appeal_txt_path = str(appeal_path)
             self.cases.save(self.case)
@@ -2105,7 +2105,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 kind="adaptive",
                 request_text=request_text,
                 message_text=ai_request.document_message(
-                    request_path.name, appeal_path.name),
+                    request_path.name, appeal_path.name, mode=self.mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(self.case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -3599,8 +3599,11 @@ class PostanovlenieProkuroraDialog(QDialog):
         """«Проверка ИИ»: отправляет обращение и ждёт служебный блок (v42)."""
         raw = self.texts["appeal_raw"].toPlainText().strip()
         if not raw:
-            QMessageBox.information(self, "Обращение",
-                                    "Вставьте текст обращения целиком.")
+            # v80 (пункт 4.1): в постановлении прокурора поле называется
+            # «Описание ситуации», поэтому и подсказка — про ситуацию.
+            QMessageBox.information(
+                self, modes.text(self.mode, "tab_case"),
+                modes.text(self.mode, "situation_placeholder"))
             return
         self.case.appeal_raw = raw
         number = self.fields["appeal_number"].text().strip()
@@ -3608,23 +3611,32 @@ class PostanovlenieProkuroraDialog(QDialog):
             self.case.appeal_number = number
         self.cases.save(self.case)
         self.intake_pending = True
-        self.status.setText("Проверка обращения: перезапуск с чистым чатом…")
-        text = cases.intake_request(self.case, self.fields["author_name"].text().strip())
+        self.status.setText(
+            ("Проверка ситуации: перезапуск с чистым чатом…"
+             if modes.is_decree(self.mode)
+             else "Проверка обращения: перезапуск с чистым чатом…"))
+        text = cases.intake_request(
+            self.case, self.fields["author_name"].text().strip(),
+            mode=self.mode)
         # v43.2: заявка НЕ уходит сразу. Клиент перезапускается, чат
         # поднимается заново (без старых записей и ответов), и уже после этого
         # запрос отправляется — так решил пользователь.
         folder = self.cases.folder(self.case.number)
         try:
-            request_path = folder / "Проверка обращения (заявка).txt"
+            request_name = ("Проверка ситуации (заявка).txt"
+                            if modes.is_decree(self.mode)
+                            else "Проверка обращения (заявка).txt")
+            request_path = folder / request_name
             request_path.write_text(text, encoding="utf-8")
             # v50 (замечание пользователя): текст обращения экспортируется в
             # отдельный файл «Обращение.txt» и прикладывается к чату; в поле
             # запроса остаётся только короткая служебная фраза.
             appeal_path = ai_request.write_appeal_file(
-                folder, str(self.case.appeal_raw or ""))
+                folder, str(self.case.appeal_raw or ""), mode=self.mode)
             record = pending_send.build_record(
                 kind="intake", request_text=text,
-                message_text=ai_request.intake_message(appeal_path.name),
+                message_text=ai_request.intake_message(appeal_path.name,
+                                                       mode=self.mode),
                 appeal_path=str(appeal_path),
                 appeal_text=str(self.case.appeal_raw or ""),
                 source_path=str(request_path),
@@ -3638,7 +3650,8 @@ class PostanovlenieProkuroraDialog(QDialog):
                 # очередь не поднималась: «Постановление этапа 1: заявка в
                 # очереди…» висело, пока прокурор не жал «Сформировать».
                 node_kind="1",
-                title=f"Проверка обращения №{self.case.number}")
+                title=("Проверка ситуации №" if modes.is_decree(self.mode)
+                       else "Проверка обращения №") + str(self.case.number))
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception:
             diag.exception("ui.gov.intake.pending")

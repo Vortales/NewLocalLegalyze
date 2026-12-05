@@ -34,23 +34,49 @@ APPEAL_FILE_NAME = "Обращение.txt"
 #: нужен, чтобы файл читался как документ, а не как обрывок текста.
 APPEAL_FILE_TITLE = "ОБРАЩЕНИЕ ГРАЖДАНИНА (форма Офиса Генерального прокурора)"
 
+#: v80 (пункт 4.1): в постановлении прокурора обращения гражданина нет —
+#: прокурор сам описывает ситуацию, поэтому файл вложения и его заголовок
+#: другие, а файлы заявок создаются в обоих режимах.
+SITUATION_FILE_NAME = "Описание ситуации.txt"
+SITUATION_FILE_TITLE = ("ОПИСАНИЕ СИТУАЦИИ (надзорная деятельность, "
+                        "Офис Генерального прокурора)")
 
-def appeal_file_text(appeal: str) -> str:
-    """Содержимое «Обращение.txt»: заголовок + текст обращения как есть."""
+
+def is_decree_mode(mode) -> bool:
+    """Режим ли это постановления прокурора (v80)."""
+    try:
+        import gov_modes as modes
+        return modes.is_decree(mode)
+    except Exception:
+        return str(mode or "").strip() == "decree"
+
+
+def file_name_for(mode="") -> str:
+    """Имя файла вложения по режиму: «Обращение.txt» / «Описание ситуации.txt»."""
+    return SITUATION_FILE_NAME if is_decree_mode(mode) else APPEAL_FILE_NAME
+
+
+def file_title_for(mode="") -> str:
+    """Заголовок файла вложения по режиму (v80)."""
+    return SITUATION_FILE_TITLE if is_decree_mode(mode) else APPEAL_FILE_TITLE
+
+
+def appeal_file_text(appeal: str, mode: str = "") -> str:
+    """Содержимое вложения: заголовок режима + текст как есть."""
     body = str(appeal or "").replace("\r\n", "\n").strip()
-    return f"{APPEAL_FILE_TITLE}\n\n{body}\n"
+    return f"{file_title_for(mode)}\n\n{body}\n"
 
 
-def write_appeal_file(folder, appeal: str) -> Path:
-    """Кладёт текст обращения в `<папка>/Обращение.txt` и возвращает путь."""
+def write_appeal_file(folder, appeal: str, mode: str = "") -> Path:
+    """Кладёт текст в `<папка>/<имя по режиму>.txt` и возвращает путь (v80)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / APPEAL_FILE_NAME
-    path.write_text(appeal_file_text(appeal), encoding="utf-8")
+    path = folder / file_name_for(mode)
+    path.write_text(appeal_file_text(appeal, mode), encoding="utf-8")
     return path
 
 
-def intake_message(appeal_name: str = APPEAL_FILE_NAME) -> str:
+def intake_message(appeal_name: str = "", mode: str = "") -> str:
     """Короткое сообщение к «Проверке ИИ» (вместо простыни текста).
 
     v66 (выгрузка `Постановление_65v.7z`): в v65 сообщение требовало ответить
@@ -60,8 +86,21 @@ def intake_message(appeal_name: str = APPEAL_FILE_NAME) -> str:
     открылся. Сообщение обязано называть ОБА блока ответа — подробности
     остаются в заявке и промте.
     """
+    name = appeal_name or file_name_for(mode)
+    if is_decree_mode(mode):
+        # v80 (пункт 4.1): обращения нет — прокурор описал ситуацию сам.
+        # Служебные маркеры блоков заданы формой клиента и не меняются,
+        # поэтому в сообщении они названы как в рассмотрении обращения.
+        return (
+            f"Рассмотри описание ситуации прокурора. Текст — во вложении "
+            f"«{name}», порядок работы и формат ответа — в файле заявки. Не "
+            "пересказывай вложения и не описывай его. Ответь одним сообщением "
+            "по формату промта: служебный блок проверки, а если ситуация "
+            "берётся в работу — следом варианты цепочки постановлений по "
+            "существу. Оба блока печатай до маркера конца ответа."
+        )
     return (
-        f"Проверь обращение. Текст обращения — во вложении «{appeal_name}», "
+        f"Проверь обращение. Текст обращения — во вложении «{name}», "
         "порядок проверки и формат ответа — в файле заявки. Не пересказывай "
         "вложения и не описывай их. Ответь одним сообщением по формату промта: "
         "служебный блок проверки обращения, а если обращение принято — следом "
@@ -69,12 +108,23 @@ def intake_message(appeal_name: str = APPEAL_FILE_NAME) -> str:
     )
 
 
-def document_message(request_name: str, appeal_name: str = APPEAL_FILE_NAME) -> str:
+def document_message(request_name: str, appeal_name: str = "",
+                     mode: str = "") -> str:
     """Короткое сообщение к «Сформировать» (вместо простыни текста)."""
+    name = appeal_name or file_name_for(mode)
+    if is_decree_mode(mode):
+        return (
+            f"Сформируй постановление Прокурора. Исходные данные — во "
+            f"вложениях: «{request_name}» (заявка: этап, вид решения, "
+            f"обстоятельства) и «{name}» (описание ситуации прокурора). "
+            "Работай только с этими файлами, не описывай вложения и не "
+            "разбирай шапку и подписи; ответь одним блоком постановления по "
+            "формату промта."
+        )
     return (
         f"Сформируй постановление Прокурора. Исходные данные — во вложениях: "
         f"«{request_name}» (заявка: этап, вид решения, обстоятельства) и "
-        f"«{appeal_name}» (текст обращения гражданина). Работай только с этими "
+        f"«{name}» (текст обращения гражданина). Работай только с этими "
         "файлами, не описывай вложения и не разбирай шапку и подписи; ответь "
         "одним блоком постановления по формату промта."
     )
