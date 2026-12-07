@@ -466,7 +466,8 @@ class GovCasesDialog(QDialog):
         facts = "обстоятельства заполнены" if case.has_facts() else "обстоятельств пока нет"
         basis = f" · основание: {case.intake_basis}" if case.intake_basis else ""
         self.info_label.setText(
-            f"Обращение №{case.number}: {case.status_label()} ({facts}){basis}")
+            f"{modes.case_ref(self.mode, case.number)}: "
+            f"{case.status_label()} ({facts}){basis}")
 
     # ------------------------------------------------------------ действия
     def _current_case(self):
@@ -857,6 +858,20 @@ class PostanovlenieProkuroraDialog(QDialog):
         """Подпись и доступность главной кнопки по текущему этапу (v61, v68)."""
         if not hasattr(self, "form_btn"):
             return
+        # v82 (решение `decree_flow`): заявка в полёте — кнопка меняет
+        # состояние и говорит «Ждём ответ ИИ», а не зовёт нажать себя ещё раз.
+        # Раньше подпись не менялась, и прокурор не видел, что клиент уже
+        # отправил запрос (в надзорном режиме — запрос первого постановления).
+        if str(getattr(self, "waiting_for_answer", "") or "").strip():
+            self.form_btn.setText("Ждём ответ ИИ")
+            self.form_btn.setEnabled(False)
+            self.form_btn.setToolTip(
+                f"Заявка «{self.waiting_for_answer}» отправлена в ИИ — ждём "
+                "ответ: после него окно обновится, а кнопка снова позовёт "
+                "следующий этап")
+            if hasattr(self, "chain_badge"):
+                self.chain_badge.setText(ogp_stages.overall_badge(self.case))
+            return
         # v62: подпись кнопки — активный узел («Этап 1» → «Этап 2.1» →
         # «Этап 3»), доступность решает состояние этого узла.
         # v68 (решение пользователя `optional`): у адаптивного дела после
@@ -914,6 +929,15 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def _active_node_kind(self) -> str:
         """Активный узел цепочки: «1», «2.N» или «3» (v62)."""
+        # v82 (`decree_flow`): в режиме постановления прокурора этапа
+        # обращения нет — `outcome` пустой всегда, и прежняя ветка вечно
+        # возвращала «1». Как только цепочка получена, активен её первый
+        # подэтап (узел «2.1», на экране «Этап 1.1»).
+        if modes.is_decree(self.mode):
+            number = int(self.case.next_work_step() or 0)
+            if number:
+                return f"2.{number}"
+            return "1"
         state = ogp_stages.stage1_from_outcome(self.case.outcome)
         if not state or ogp_stages.stage1_closes(state):
             return "1"
@@ -959,7 +983,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 == ogp_stages.CLOSE_CAPTION):
             if str(getattr(self.case, "status", "") or "") == "closed":
                 self.status.setText(
-                    f"Обращение №{self.case.number} уже закрыто как "
+                    f"{self._case_ref()} уже закрыто как "
                     f"отработанное ({self.case.closed_at})")
                 return
             # v76 (решение пользователя `warn_block`): «пока дело не
@@ -973,7 +997,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                            case=str(self.case.number))
                 QMessageBox.information(
                     self, "Закрыть обращение",
-                    f"Обращение №{self.case.number} нельзя закрыть: {blocked}."
+                    f"{self._case_ref()} нельзя закрыть: {blocked}."
                     "\n\nСначала соберите итоговое дело — четвёртый этап "
                     "«Дело».")
                 return
@@ -1114,7 +1138,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 doc_type=doc.get("doc_type"),
                 document_kind="gov",
                 node_kind=kind,
-                title=f"{caption} · Обращение №{self.case.number}")
+                title=f"{caption} · {self._case_ref()}")
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception as exc:
             diag.exception("ui.gov.form_document.pending")
@@ -1164,7 +1188,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         else:
             confirm = QMessageBox.question(
                 self, "Закрыть обращение?",
-                f"Обращение №{self.case.number} будет помечено как отработанное, "
+                f"{self._case_ref()} будет помечено как отработанное, "
                 "браузер перезагрузится с чистым чатом.\n\n"
                 "Документы дела останутся в папке обращения.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1177,7 +1201,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         self.cases.save(self.case)
         self._refresh_case_view()
         self.status.setText(
-            f"Обращение №{self.case.number} закрыто — отработано")
+            f"{self._case_ref()} закрыто — отработано")
         self.case_closed.emit(str(self.case.number))
 
     def _save_current_step(self) -> None:
@@ -1717,6 +1741,56 @@ class PostanovlenieProkuroraDialog(QDialog):
         number = case.work_step or case.next_work_step()
         self._select_plan_row(number)
 
+    # --------------------------------------------------- v82: подписи режима
+    def _case_ref(self, number=None) -> str:
+        """Подпись дела: «Обращение №1» / «Постановление №1» (v82).
+
+        Пункт 6 «Обратная связь.docx»: «Окно почему-то называется
+        „Постановление Обращение №1“ а не „Постановление №1“ ссылаясь
+        почему-то на „Обращение“, хотя данная тема самостоятельна». Слово
+        берётся из профиля режима (`gov_modes.case_ref`), а не пишется в форме
+        вручную: тема постановления прокурора самостоятельна, обращения в ней
+        нет (решение `decree_titles`).
+        """
+        value = self.case.number if number is None else number
+        return modes.case_ref(self.mode, value)
+
+    def _use_case(self, case):
+        """Закрепляет режим за делом и возвращает его (v82, `case_mode_pinned`).
+
+        Дело режима постановления прокурора обязано лежать на диске с
+        `mode="decree"`. Раньше `_new_blank_case` режим не ставил, а дело
+        подменялось без него в шести местах, и в
+        `postanovleniya/cases_decree/1/case.json` оказывалось `mode="review"`
+        (выгрузка «Тестирование Постановление Прокурора»,
+        `20261207-223043-18780-db9708`): подписи и нумерация этапов
+        возвращались к обращению.
+        """
+        if case is None:
+            return None
+        try:
+            if str(getattr(case, "mode", "") or "") != str(self.mode or ""):
+                case.mode = self.mode
+                self.cases.save(case)
+                diag.event("ui.gov.case_mode_pinned", mode=str(self.mode),
+                           case=str(case.number or ""))
+        except Exception:
+            diag.exception("ui.gov.case_mode_pin")
+        return case
+
+    def note_request_queued(self, what: str = "") -> None:
+        """Заявку поставил клиент — форма честно показывает ожидание (v82).
+
+        Решение `decree_flow`: в режиме постановления прокурора после цепочки
+        и ответа на «Уточнение» клиент САМ отправляет заявку первого
+        постановления. Форма при этом не нажимала кнопку, поэтому и не знала,
+        что запрос в полёте: подпись оставалась прежней («кнопка „Этап 1.“ не
+        меняет свое состояние»). Здесь форма переходит в состояние ожидания —
+        кнопка гаснет и говорит «Ждём ответ ИИ».
+        """
+        self._refresh_main_action()
+        self._mark_request_sent(str(what or "Постановление"))
+
     def _node_caption(self, node) -> str:
         """Подпись «Сформировать постановление для Этапа N» в нумерации режима.
 
@@ -2035,7 +2109,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 doc_type=doc.get("doc_type"),
                 document_kind="gov",
                 node_kind=kind,
-                title=f"Этап {label} (уточнение) · Обращение №{self.case.number}")
+                title=f"Этап {label} (уточнение) · {self._case_ref()}")
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception as exc:
             diag.exception("ui.gov.clarify.pending")
@@ -2121,7 +2195,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 stage_index=2,
                 document_kind="gov",
                 node_kind="__adapt__",
-                title=f"Адаптация цепочки · Обращение №{self.case.number}")
+                title=f"Адаптация цепочки · {self._case_ref()}")
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception as exc:
             diag.exception("ui.gov.adaptive.pending")
@@ -3511,7 +3585,8 @@ class PostanovlenieProkuroraDialog(QDialog):
     def _refresh_case_view(self) -> None:
         """Подписи дела: номер, состояние, доступность полей и этапов (v42)."""
         if hasattr(self, "case_title"):
-            self.case_title.setText(f"Обращение №{self.case.number or '—'}")
+            # v82 (`decree_titles`): «Обращение №1» / «Постановление №1».
+            self.case_title.setText(f"{self._case_ref(self.case.number or '—')}")
         if hasattr(self, "status_badge"):
             self.status_badge.setText(self.case.status_label())
             self.status_badge.setStyleSheet(
@@ -3968,7 +4043,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         «0001-X»). Теперь дело заводит `_on_appeal_changed`, как только в поле
         появился текст.
         """
-        self.case = self._new_blank_case()
+        self.case = self._use_case(self._new_blank_case())
         self.texts["appeal_raw"].blockSignals(True)
         self.texts["appeal_raw"].clear()
         self.texts["appeal_raw"].blockSignals(False)
@@ -4046,7 +4121,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                     own_decision=str(written.get("own_decision", "") or ""),
                     ai_facts=dict(self.case.ai_facts or {}))
                 if merged is not None:
-                    self.case = merged
+                    self.case = self._use_case(merged)
             except Exception:
                 diag.exception("ui.gov.save_case_facts")
             diag.event("gov.answer.facts_written", keys=sorted(written))
@@ -4117,7 +4192,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         """
         if case is None:
             return
-        self.case = case
+        self.case = self._use_case(case)
         self.intake_pending = False
         try:
             self._refresh_case_view()
@@ -4136,7 +4211,7 @@ class PostanovlenieProkuroraDialog(QDialog):
             latest = self.cases.load(str(self.case.number or ""))
         if latest is None:
             return
-        self.case = latest
+        self.case = self._use_case(latest)
         # v69: дело перечитано после ответа ИИ (`main._apply_gov_clarify` зовёт
         # этот метод и затем `show_clarify`) — ожидание ответа уточнения снято.
         self._clarify_waiting = {}
@@ -4160,7 +4235,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         # v66: одна копия дела — форма продолжает работать с тем объектом,
         # который сохранил main (иначе следующее сохранение сотрёт его поля).
         if latest is not self.case:
-            self.case = latest
+            self.case = self._use_case(latest)
         self._refresh_case_view()
         # v63 (п.3): «если „В процессе“ — то есть решение „принятие“ — переход
         # в поле „Цепочка этапов“ (автопереход)». После ответа этапа 1 форма
@@ -4171,6 +4246,24 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def _goto_chain_after_intake(self) -> None:
         """Автопереход на «Цепочку этапов» после принятия обращения (v63)."""
+        # v82 (`decree_flow`): в надзорном режиме решения о приёме нет, а
+        # цепочка приходит ответом на проверку ситуации. Раньше форма
+        # оставалась на вкладке «Постановление» без подсказки — прокурор не
+        # видел, что цепочка получена и что делает клиент дальше.
+        if modes.is_decree(self.mode):
+            if not (self.case.work_chains or self.case.work_plan):
+                return
+            if hasattr(self, "tabs") and self.tabs.currentIndex() != 1:
+                self.tabs.setCurrentIndex(1)
+            if str(getattr(self, "waiting_for_answer", "") or "").strip():
+                self.status.setText(
+                    "Цепочка получена — заявка первого постановления ушла в "
+                    "ИИ, ждём ответ")
+            else:
+                self.status.setText(
+                    "Цепочка получена — выберите вариант и нажмите «"
+                    + ogp_stages.node_caption(self.case) + "»")
+            return
         state = ogp_stages.stage1_from_outcome(self.case.outcome)
         if not state or ogp_stages.stage1_closes(state):
             return
@@ -4195,7 +4288,7 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def open_case(self, case: cases.GovCase) -> None:
         """Загружает дело в форму: обращение, состояние, обстоятельства (v42)."""
-        self.case = case
+        self.case = self._use_case(case)
         self.cases.save(case)
         self.texts["appeal_raw"].blockSignals(True)
         self.texts["appeal_raw"].setPlainText(case.appeal_raw)
@@ -4659,7 +4752,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         if label is not None:
             base = str(self.case.doc_base or "").strip()
             label.setText(
-                f"Обращение №{self.case.number}"
+                f"{self._case_ref()}"
                 + (f" · общий номер {base}" if base else "")
                 + f" · постановлений: {len(items)}")
         list_widget.blockSignals(True)
@@ -5085,6 +5178,13 @@ class PostanovlenieProkuroraDialog(QDialog):
         """
         case = cases.GovCase(number=self.cases.next_number())
         case.numbering = dl.NEW_NUMBERING
+        # v82 (решение `case_mode_pinned`): режим ставится сразу. Дело
+        # постановления прокурора не должно сохраняться как обращение:
+        # раньше режим ставился только в `__init__` формы, а чистое дело
+        # заводилось без него, и `cases_decree/1/case.json` получал
+        # `mode="review"` — подписи и нумерация этапов возвращались к
+        # обращению («Обращение №1» вместо «Постановление №1»).
+        case.mode = self.mode
         # v68: дело, созданное в этой версии, — адаптивное: у него будет
         # основная цепочка «Адаптивный вариант» и раунды уточнения между
         # подэтапами. Решение пользователя `new_only`: дела из прежних

@@ -36,6 +36,11 @@ import re
 #: `ogp_stages` не импортирует.
 import postanovlenie_prokuror_data as gdata
 import ogp_chain
+#: v82 (пункт 6 «Обратная связь.docx»): подписи кнопок и метки раундов
+#: читаются в нумерации РЕЖИМА — у постановления прокурора нет этапа
+#: обращения, поэтому его цепочка по существу показывается как «Этап 1.N».
+#: Цикла нет: `gov_modes` не импортирует ничего из пакетов правительства.
+import gov_modes as modes
 
 # --------------------------------------------------------------------------- #
 #  Этапы
@@ -553,6 +558,15 @@ def node_caption(case) -> str:
     """
     if not str(getattr(case, "appeal_raw", "") or "").strip():
         return "Этап 1"
+    # v82 (пункт 6 «Обратная связь.docx», решение `decree_flow`): у режима
+    # постановления прокурора этапа обращения нет — решения о приёме и поля
+    # `outcome` у дела не бывает. Прежняя ветка «нет состояния → Этап 1»
+    # держала кнопку на «Этап 1» навсегда: в выгрузке
+    # «Тестирование Постановление Прокурора» цепочка получена
+    # (`gov.gap.chains count=2`), «Уточнение» отвечено, а подпись не менялась
+    # и дальше не происходило ничего. Здесь режим считает шаги по цепочке.
+    if modes.is_decree(getattr(case, "mode", "")):
+        return decree_caption(case)
     state = str(getattr(case, "outcome", "") or "")
     if not state:
         return "Этап 1"
@@ -588,6 +602,41 @@ def node_caption(case) -> str:
         # главная кнопка закрывает обращение.
         return CLOSE_CAPTION
     return "Этап 3"
+
+
+def decree_caption(case) -> str:
+    """Подпись главной кнопки режима постановления прокурора (v82).
+
+    «Этап 1.1», «Этап 1.2»… по подэтапам цепочки: внутри дела это узлы
+    «2.1», «2.2», а показывает их `gov_modes.node_display`. После последнего
+    подэтапа — «Дело» (четвёртый этап, решение `stage4_manual`), а когда дело
+    напечатано — закрытие. Пока цепочки нет, кнопка зовёт «Этап 1»: это
+    повторный запрос цепочек по описанию ситуации прокурора.
+    """
+    if not _plan(case):
+        return "Этап 1"
+    number = int(case.next_work_step() or 0)
+    if number:
+        return "Этап " + modes.node_display(modes.MODE_DECREE, f"2.{number}")
+    try:
+        due = bool(case.dossier_due())
+    except Exception:
+        due = False
+    return DOSSIER_CAPTION if due else CLOSE_CAPTION
+
+
+def shown_clarify_label(case, label) -> str:
+    """Метка раунда уточнения в нумерации режима: «2.1-2» → «1.1-2» (v82).
+
+    Хранение не меняется: внутри дела раунд по-прежнему привязан к узлу
+    «2.1», а прокурор режима постановления видит «Этап 1.1-2 (уточнение)».
+    """
+    text = str(label or "")
+    mode = getattr(case, "mode", "")
+    if not modes.is_decree(mode) or "-" not in text:
+        return text
+    node, _, tail = text.partition("-")
+    return f"{modes.node_display(mode, node)}-{tail}"
 
 
 def save_caption(stage) -> str:
@@ -1167,9 +1216,12 @@ def clarify_target(case) -> str:
     """
     if not adaptive_enabled(case):
         return ""
-    state = stage1_from_outcome(getattr(case, "outcome", ""))
-    if not state or stage1_closes(state):
-        return ""
+    # v82 (`decree_flow`): в режиме постановления прокурора решения о приёме
+    # нет, поэтому слой уточнения живёт по цепочке, а не по `outcome`.
+    if not modes.is_decree(getattr(case, "mode", "")):
+        state = stage1_from_outcome(getattr(case, "outcome", ""))
+        if not state or stage1_closes(state):
+            return ""
     plan = _plan(case)
     if not plan:
         return ""
@@ -1205,7 +1257,8 @@ def clarify_caption(case) -> str:
     kind = clarify_target(case)
     if not kind:
         return ""
-    return f"Этап {clarify_label(case, kind)} (уточнение)"
+    return f"Этап {shown_clarify_label(case, clarify_label(case, kind))} " \
+        "(уточнение)"
 
 
 def clarify_hint(case) -> str:

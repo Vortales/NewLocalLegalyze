@@ -6396,8 +6396,10 @@ class MainWindow(QMainWindow):
         здесь — чистый чат для следующего обращения.
         """
         diag.event("gov.case_closed", case=str(case_number or ""))
+        # v82 (`decree_titles`): «Обращение №1» / «Постановление №1».
         self._set_status(
-            f"Обращение №{case_number} закрыто: отработано", THEME["ok"])
+            f"{gmodes.case_ref(getattr(self, '_gov_mode', ''), case_number)} "
+            "закрыто: отработано", THEME["ok"])
         self._pending_send_record_data = {}
         self._pending_answer_role = ""
         self._pending_answer_node = ""
@@ -8049,14 +8051,24 @@ class MainWindow(QMainWindow):
                 text.replace("\r\n", "\n"), encoding="utf-8")
         except Exception:
             diag.exception("gov.gap.save_answer")
+        # v82 (решение `decree_flow`): цепочка получена — клиент сам ставит
+        # заявку первого постановления, форма переходит в «ждём ответ ИИ».
+        queued_step = self._decree_auto_first_document(case) if chains else ""
         dialog = getattr(self, "_gov_dialog", None)
         if dialog is not None:
             try:
                 if questions and not chains:
                     dialog.show_clarify("1")
+                if queued_step:
+                    dialog.note_request_queued(
+                        f"Постановление этапа {queued_step}")
                 dialog.refresh_case(case)
             except Exception:
                 diag.exception("gov.gap.dialog")
+        if queued_step:
+            self._set_status(
+                f"Цепочка получена — ушла заявка постановления этапа "
+                f"{queued_step}: ждём ответ ИИ", THEME["accent"])
         return True
 
     def _apply_gov_intake(self, text):
@@ -8700,7 +8712,51 @@ class MainWindow(QMainWindow):
             diag.exception("gov.save_raw")
         return target
 
-    def _auto_document_request(self, case, kind) -> bool:
+    def _decree_auto_first_document(self, case) -> str:
+        """v82 (`decree_flow`): первая заявка постановления надзорного режима.
+
+        Пункт 6 «Обратная связь.docx»: «цепочка формируется, кнопка „Этап 1.“
+        не меняет свое состояние, получив цепочку, ответив на „Уточнение“
+        ничего далее не происходит». В режиме постановления прокурора этапа
+        обращения нет: автозапрос узла «1» не срабатывал (`auto_document_due`
+        ждёт ответ узла, а ответ проверки ситуации — это цепочки, не
+        постановление), а другого пути дальше не было. В выгрузке
+        «Тестирование Постановление Прокурора» после
+        `gov.gap.chains count=2` (19:35:39) до конца сессии (19:36:09) нет ни
+        одного `gov.auto_document.*`, папка «Постановление прокурора №1» и
+        `history/` пусты.
+
+        Решение пользователя `decree_flow`: после цепочки и ответа на
+        «Уточнение» клиент САМ ставит заявку первого постановления («Этап 1»
+        в нумерации режима — узел «2.1» внутри дела), а кнопка переходит в
+        «ждём ответ». Возвращает номер этапа в нумерации режима («1.1»), если
+        заявка поставлена, иначе пустую строку.
+        """
+        try:
+            if case is None or not gmodes.is_decree(
+                    getattr(self, "_gov_mode", "")):
+                return ""
+            step = int(case.next_work_step() or 0)
+            if not step:
+                diag.event("gov.auto_document.no_step",
+                           case=str(case.number or ""))
+                return ""
+            kind = f"2.{step}"
+            if case.auto_document_state(kind) in ("requested", "done"):
+                return ""
+            self._auto_document_request(case, kind, allow_without_answer=True)
+            if case.auto_document_state(kind) != "requested":
+                return ""
+            shown = gmodes.node_display(self._gov_mode, kind)
+            diag.event("gov.auto_document.decree_first", node=kind,
+                       shown=shown, case=str(case.number or ""))
+            return shown
+        except Exception:
+            diag.exception("gov.auto_document.decree_first")
+            return ""
+
+    def _auto_document_request(self, case, kind,
+                               allow_without_answer: bool = False) -> bool:
         """v66: узел завершён — автоматически запрашиваем постановление ЭТОГО этапа.
 
         Согласовано: «после завершения каждого этапа/подэтапа — отдельный
@@ -8721,12 +8777,23 @@ class MainWindow(QMainWindow):
         """
         try:
             kind = str(kind or "").strip()
+            #: v82 (`decree_titles`): этап в нумерации режима — у постановления
+            #: прокурора «2.1» показывается как «1.1».
+            shown_kind = gmodes.node_display(getattr(self, "_gov_mode", ""), kind)
             # v68: служебные заявки (калибровка порядка, адаптация цепочки)
             # постановления не касаются — автозапрос по ним не нужен.
             if case is None or not kind or kind in ("__reorder__", "__adapt__"):
                 return False
-            if not case.auto_document_due(kind):
-                return False
+            due = case.auto_document_due(kind)
+            if not due:
+                # v82 (`decree_flow`): в надзорном режиме ответа узла ещё нет —
+                # цепочка пришла в раунде проверки ситуации, а первое
+                # постановление клиент запрашивает сам. Защита от дублей
+                # остаётся прежней: признак `auto_document` узла и очередь.
+                if not (allow_without_answer and case.current_plan()
+                        and case.auto_document_state(kind)
+                        not in ("requested", "done")):
+                    return False
             root = self._documents_root()
             prosecutor = str(case.keyword("author_name") or "")
             doc_type = ""
@@ -8777,20 +8844,27 @@ class MainWindow(QMainWindow):
                 doc_type=doc.doc_type,
                 document_kind="gov",
                 node_kind=kind,
-                title=f"Постановление этапа {kind} (автоматически) · "
-                      f"Обращение №{case.number}")
+                # v82 (`decree_titles`): этап и дело — в нумерации режима
+                # («Постановление этапа 1.1 · Постановление №1»), а не всегда
+                # «Обращение №».
+                title=f"Постановление этапа {shown_kind} (автоматически) · "
+                      f"{gmodes.case_ref(self._gov_mode, case.number)}")
             mode, record = psend.enqueue(root, record)
             if mode == "duplicate":
                 diag.event("gov.auto_document.duplicate", node=kind)
                 return False
             case.set_auto_document(kind, "requested")
-            self._document_case_store().save(case)
+            # v82 (`case_mode_pinned`): дело сохраняется в хранилище СВОЕГО
+            # режима. Раньше здесь бралось хранилище без режима (обращения), и
+            # дело постановления прокурора писалось ещё и в
+            # `postanovleniya/cases/1/case.json`.
+            self._document_case_store(getattr(self, "_gov_mode", "")).save(case)
             diag.event("gov.auto_document.queued", node=kind, mode=mode,
                        chars=len(request_text), queue=psend.queue_len(root))
             if mode == "queued":
                 self._set_status(
-                    f"Постановление этапа {kind}: заявка в очереди — уйдёт "
-                    "сразу после текущего запроса", THEME["accent"])
+                    f"Постановление этапа {shown_kind}: заявка в очереди — "
+                    "уйдёт сразу после текущего запроса", THEME["accent"])
                 return False
             self._on_pending_send_restart(record, str(request_path))
             return True

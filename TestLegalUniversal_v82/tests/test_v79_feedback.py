@@ -596,11 +596,24 @@ class ProsecutorProfileUntouchedTests(unittest.TestCase):
             self.skipTest("папка v78 недоступна в этой копии")
         current = _code(_src(PROKUROR_UI), PROKUROR_PROFILE)
         self.assertIn(", mode=self.mode", current)
-        self.assertEqual(current.replace(", mode=self.mode", ""),
+        # v82 (пункт 6 «Обратная связь.docx», решение `decree_titles`): вторая
+        # разрешённая разница — подпись дела в заголовке заявки. Слово
+        # «Обращение» убрано из режима постановления прокурора («Окно
+        # почему-то называется „Постановление Обращение №1“ а не
+        # „Постановление №1“»), поэтому вместо жёсткого
+        # `f"… · Обращение №{self.case.number}"` стоит `self._case_ref()`.
+        # Всё остальное в профиле по-прежнему обязано совпадать с v78
+        # побайтово — значит, больше в нём не тронуто ничего.
+        title_now = 'f"{caption} · {self._case_ref()}"'
+        title_v78 = 'f"{caption} · Обращение №{self.case.number}"'
+        self.assertIn(title_now, current)
+        normalized = (current.replace(", mode=self.mode", "")
+                      .replace(title_now, title_v78))
+        self.assertEqual(normalized,
                          _code(previous.read_text(encoding="utf-8"),
                                PROKUROR_PROFILE),
                          "профиль «Этап X» окна Прокурора изменён сильнее, "
-                         "чем режимные аргументы файлов заявок")
+                         "чем режимные аргументы файлов заявок и подпись дела")
 
     def test_no_polish_checkbox_leaked_into_the_prosecutor_window(self):
         self.assertNotIn("cb_polish", self.source)

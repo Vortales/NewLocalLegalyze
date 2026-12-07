@@ -11,9 +11,9 @@
   (`soft_fresh_chat`);
 * пункт 5 — «Дело — итог по обращению» без PNG, только HTML
   (`dossier_html_only`);
-* пункт 6 — надзорный режим: режим дела, заголовок окна, состояние «Этап 1»
-  и автозаявка первого постановления (`decree_case_mode`, `decree_window_title`,
-  `decree_auto_first`);
+* пункт 6 — надзорный режим: режим дела, подписи «Постановление №1»,
+  состояние главной кнопки и автозаявка первого постановления
+  (`case_mode_pinned`, `decree_titles`, `decree_flow`);
 * пункт 7 — форма «Обращение в ОГП» одной колонкой (`ogp_one_column`);
 * пункт 8 — надпись «обратная связь ds:insideofdead» в строке состояния
   (`feedback_label_ready`);
@@ -29,6 +29,9 @@ REPO = ROOT.parent
 
 import config  # noqa: E402
 import doc_render as render  # noqa: E402
+import gov_case as gcase  # noqa: E402
+import gov_modes as gmodes  # noqa: E402
+import ogp_stages as stages  # noqa: E402
 import postanovlenie_data as gdata  # noqa: E402
 import trial_gate  # noqa: E402
 
@@ -420,6 +423,173 @@ class DossierHtmlOnlyTests(unittest.TestCase):
         source = _src("dossier.py")
         self.assertIn("def render_dossier_png(", source)
         self.assertIn("def save_dossier_pages(", source)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 6: надзорный режим — режим дела, подписи, кнопка, автозаявка
+# --------------------------------------------------------------------------- #
+
+CHAINS = [{"title": "Вариант 1",
+           "steps": [{"n": 1, "title": "Первое постановление"},
+                     {"n": 2, "title": "Второе постановление"}]}]
+
+
+def _decree_case(chains: bool = True):
+    """Дело надзорного режима: обращение не принимается, цепочка по ситуации."""
+    case = gcase.GovCase(number="1", appeal_raw="Ситуация, установленная "
+                                                "прокурором самостоятельно")
+    case.mode = gmodes.MODE_DECREE
+    if chains:
+        case.apply_chains(CHAINS)
+    return case
+
+
+class DecreeCaptionTests(unittest.TestCase):
+    """Подпись главной кнопки в режиме постановления прокурора."""
+
+    def test_button_moves_to_the_first_step_of_the_chain(self):
+        self.assertEqual(stages.node_caption(_decree_case()), "Этап 1.1")
+
+    def test_without_a_chain_the_button_still_asks_for_one(self):
+        self.assertEqual(stages.node_caption(_decree_case(chains=False)),
+                         "Этап 1")
+
+    def test_steps_are_numbered_in_the_mode_numbering(self):
+        case = _decree_case()
+        case.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertEqual(stages.node_caption(case), "Этап 1.2")
+
+    def test_review_mode_numbering_is_untouched(self):
+        case = gcase.GovCase(number="2", appeal_raw="Обращение гражданина")
+        self.assertEqual(stages.node_caption(case), "Этап 1")
+        case.outcome = "принято к производству"
+        case.apply_chains(CHAINS)
+        self.assertEqual(stages.node_caption(case), "Этап 2.1")
+
+    def test_clarify_label_is_shown_in_the_mode_numbering(self):
+        self.assertEqual(stages.shown_clarify_label(_decree_case(), "2.1-2"),
+                         "1.1-2")
+        review = gcase.GovCase(number="3")
+        self.assertEqual(stages.shown_clarify_label(review, "2.1-2"), "2.1-2")
+
+    def test_clarify_layer_does_not_wait_for_an_intake_decision(self):
+        source = _func(_src("ogp_stages.py"), "clarify_target")
+        self.assertIn('modes.is_decree(getattr(case, "mode", ""))', source)
+        self.assertLess(source.index("is_decree"),
+                        source.index("stage1_from_outcome"))
+
+
+class DecreeCaseModeTests(unittest.TestCase):
+    """Дело режима хранится со своим режимом (`case_mode_pinned`)."""
+
+    def test_blank_case_gets_the_dialog_mode(self):
+        source = _method("postanovlenie_prokuror_ui.py",
+                         "PostanovlenieProkuroraDialog", "_new_blank_case")
+        self.assertIn("case.mode = self.mode", source)
+        self.assertIn("case.numbering = dl.NEW_NUMBERING", source)
+
+    def test_every_case_swap_pins_the_mode(self):
+        source = _src("postanovlenie_prokuror_ui.py")
+        self.assertIn("def _use_case(self, case):", source)
+        self.assertGreaterEqual(source.count("self._use_case("), 6)
+        pin = _method("postanovlenie_prokuror_ui.py",
+                      "PostanovlenieProkuroraDialog", "_use_case")
+        self.assertIn("case.mode = self.mode", pin)
+        self.assertIn("self.cases.save(case)", pin)
+
+    def test_auto_document_saves_into_the_mode_store(self):
+        source = _method("main.py", "MainWindow", "_auto_document_request")
+        self.assertIn('self._document_case_store(getattr(self, "_gov_mode", '
+                      '"")).save(case)', source)
+        self.assertNotIn("self._document_case_store().save(case)", source)
+
+
+class DecreeTitleTests(unittest.TestCase):
+    """Подписи берут слово из профиля режима (`decree_titles`)."""
+
+    def test_no_hardcoded_appeal_word_left_in_the_form(self):
+        source = _src("postanovlenie_prokuror_ui.py")
+        self.assertNotIn("Обращение №{", source)
+        self.assertIn("def _case_ref(self, number=None)", source)
+
+    def test_case_ref_follows_the_mode(self):
+        helper = _method("postanovlenie_prokuror_ui.py",
+                         "PostanovlenieProkuroraDialog", "_case_ref")
+        self.assertIn("modes.case_ref(self.mode, value)", helper)
+        self.assertEqual(gmodes.case_ref(gmodes.MODE_DECREE, 1),
+                         "Постановление №1")
+        self.assertEqual(gmodes.case_ref(gmodes.MODE_REVIEW, 1),
+                         "Обращение №1")
+
+    def test_form_header_shows_the_mode_word(self):
+        source = _method("postanovlenie_prokuror_ui.py",
+                         "PostanovlenieProkuroraDialog", "_refresh_case_view")
+        self.assertIn("self._case_ref(self.case.number or '—')", source)
+
+    def test_auto_document_title_is_mode_aware(self):
+        source = _method("main.py", "MainWindow", "_auto_document_request")
+        self.assertIn("gmodes.case_ref(self._gov_mode, case.number)", source)
+        self.assertNotIn("Обращение №{case.number}", source)
+        self.assertIn('gmodes.node_display(getattr(self, "_gov_mode", ""), '
+                      'kind)', source)
+
+    def test_case_closed_status_is_mode_aware(self):
+        source = _method("main.py", "MainWindow", "_on_gov_case_closed")
+        self.assertIn("gmodes.case_ref(", source)
+        self.assertNotIn('f"Обращение №{case_number}', source)
+
+
+class DecreeAutoFirstTests(unittest.TestCase):
+    """Автозаявка первого постановления (`decree_flow`)."""
+
+    def test_helper_exists_and_guards_itself(self):
+        source = _method("main.py", "MainWindow", "_decree_auto_first_document")
+        self.assertIn('gmodes.is_decree(', source)
+        self.assertIn("case.next_work_step()", source)
+        self.assertIn('"requested", "done"', source)
+        self.assertIn("_auto_document_request(case, kind, "
+                      "allow_without_answer=True)", source)
+        self.assertIn('gmodes.node_display(self._gov_mode, kind)', source)
+
+    def test_gap_answer_queues_the_first_document(self):
+        source = _method("main.py", "MainWindow", "_apply_gov_gap")
+        self.assertIn("_decree_auto_first_document(case)", source)
+        self.assertIn("note_request_queued(", source)
+        self.assertIn("dialog.refresh_case(case)", source)
+        self.assertLess(source.index("_decree_auto_first_document"),
+                        source.index("dialog.refresh_case(case)"))
+
+    def test_auto_document_can_run_without_a_node_answer(self):
+        source = _method("main.py", "MainWindow", "_auto_document_request")
+        self.assertIn("allow_without_answer: bool = False", source)
+        self.assertIn("case.auto_document_due(kind)", source)
+        self.assertIn("case.current_plan()", source)
+
+    def test_form_shows_the_waiting_state(self):
+        dialog = _src("postanovlenie_prokuror_ui.py")
+        self.assertIn('def note_request_queued(self, what: str = "")', dialog)
+        refresh = _method("postanovlenie_prokuror_ui.py",
+                          "PostanovlenieProkuroraDialog", "_refresh_main_action")
+        self.assertIn('"Ждём ответ ИИ"', refresh)
+        self.assertIn("self.waiting_for_answer", refresh)
+        self.assertLess(refresh.index("Ждём ответ ИИ"),
+                        refresh.index("self.form_btn.setText(caption)"))
+
+    def test_active_node_follows_the_chain_in_decree_mode(self):
+        source = _method("postanovlenie_prokuror_ui.py",
+                         "PostanovlenieProkuroraDialog", "_active_node_kind")
+        self.assertIn("modes.is_decree(self.mode)", source)
+        self.assertIn('return f"2.{number}"', source)
+        self.assertLess(source.index("modes.is_decree(self.mode)"),
+                        source.index("stage1_from_outcome"))
+
+    def test_chain_tab_is_opened_after_the_gap_answer(self):
+        source = _method("postanovlenie_prokuror_ui.py",
+                         "PostanovlenieProkuroraDialog",
+                         "_goto_chain_after_intake")
+        self.assertIn("modes.is_decree(self.mode)", source)
+        self.assertIn("self.tabs.setCurrentIndex(1)", source)
+        self.assertIn("ogp_stages.node_caption(self.case)", source)
 
 
 if __name__ == "__main__":
