@@ -301,10 +301,15 @@ class V51FreshChatTests(unittest.TestCase):
         block = _code(_block(self.main, "def _restart_browser_for_fresh_chat(",
                              "def _fresh_chat_reload_page("))
         # Мягкий путь — раньше жёсткого, и он не трогает процессы браузера.
-        self.assertIn("_fresh_chat_reload_page()", block)
+        # v82 (`soft_fresh_chat`): страница передаётся в мягкий путь параметром,
+        # потому что воркер обнуляется выше — иначе мягкий путь не находил
+        # страницу и каждый «новый диалог» поднимал новое окно Chrome.
+        self.assertIn("_fresh_chat_reload_page(fresh_page)", block)
         self.assertIn("_restart_browser_hard(", block)
-        self.assertLess(block.index("_fresh_chat_reload_page()"),
+        self.assertLess(block.index("_fresh_chat_reload_page(fresh_page)"),
                         block.index("_restart_browser_hard("))
+        self.assertLess(block.index('"page", None'),
+                        block.index("\n        self.worker = None"))
         self.assertNotIn("host.stop()", block)
         self.assertNotIn("kill_tree(", block)
 

@@ -6782,6 +6782,20 @@ class MainWindow(QMainWindow):
                 self._doc_watch_timer.stop()
         except Exception:
             diag.exception("main.fresh_chat_watch_stop")
+        # v82 (пункт 4 «Обратная связь.docx», решение `soft_fresh_chat`):
+        # страница для мягкой перезагрузки запоминается ДО обнуления воркера.
+        # Раньше воркер обнулялся ВЫШЕ вызова, а мягкий путь брал страницу из
+        # воркера и всегда получал None: каждый
+        # «новый диалог» шёл жёстким путём (в логе 20261207-210609 шесть
+        # `browser.fresh_chat.soft_skipped reason="no_page"` и шесть
+        # `browser.fresh_chat.hard` за четыре минуты), а каждый жёсткий
+        # перезапуск поднимал новое окно Chrome — в панели задач плодились
+        # лишние браузеры с вкладкой «Поиск в Google».
+        fresh_page = None
+        try:
+            fresh_page = getattr(getattr(self, "worker", None), "page", None)
+        except Exception:
+            fresh_page = None
         self.worker = None
         self._chat_ready = False
         self._trace_chat_captured = False
@@ -6790,23 +6804,28 @@ class MainWindow(QMainWindow):
         # v51: форма «Постановление Обращение №» не должна закрываться — её
         # видимость запоминается до любых действий с окном.
         self._gov_dialog_visibility = self._remember_gov_dialog_visibility()
-        if self.native_mode and self._fresh_chat_reload_page():
+        if self.native_mode and self._fresh_chat_reload_page(fresh_page):
             diag.event("browser.fresh_chat.soft", stage="page_reload")
             return
         self._restart_browser_hard("fresh-chat")
 
-    def _fresh_chat_reload_page(self) -> bool:
+    def _fresh_chat_reload_page(self, page=None) -> bool:
         """Мягкий «новый диалог»: перезагрузка страницы ИИ по CDP (v51).
 
         Возвращает True, когда страница перезагружена и автоматизация запущена
-        заново — браузер, его окно и встраивание остаются прежними.
+        заново — браузер, его окно и встраивание остаются прежними: нового окна
+        Chrome не появляется, а значит в панели задач не плодятся лишние
+        браузеры (пункт 4 v82, решение `soft_fresh_chat`).
+
+        Страницу можно передать готовой — вызывающий обнуляет `self.worker`
+        раньше, поэтому брать её из воркера здесь уже нечего.
         """
-        page = None
-        try:
-            worker = getattr(self, "worker", None)
-            page = getattr(worker, "page", None)
-        except Exception:
-            page = None
+        if page is None:
+            try:
+                worker = getattr(self, "worker", None)
+                page = getattr(worker, "page", None)
+            except Exception:
+                page = None
         if page is None:
             diag.event("browser.fresh_chat.soft_skipped", reason="no_page")
             return False
@@ -9397,7 +9416,11 @@ class MainWindow(QMainWindow):
         return True
 
     def _apply_gov_dossier(self, text) -> bool:
-        """Ответ ИИ на заявку дела: PNG в нашем бланке + страница HTML (v72).
+        """Ответ ИИ на заявку дела: страница HTML в нашем бланке (v72, v82).
+
+        v82 (пункт 5 «Обратная связь.docx», решение `dossier_html_only`):
+        страницы дела в PNG больше не формируются — в папке «Дело — итог по
+        обращению» остаются HTML, заявка, ИИ-ответ и «Проверка дела».
 
         Решения пользователя по архиву «По новым документам.7z»:
         `after_stage3` (дело — финал после этапа 3), `ai_like_now` (текст пишет
@@ -9471,7 +9494,8 @@ class MainWindow(QMainWindow):
         # голые домены («skrinshoter.ru», «youtube.com») вместо ссылок
         # прокурора, поэтому в HTML не было ни одной кликабельной ссылки.
         # Подставляем полные адреса из памяти дела: подписи ИИ остаются,
-        # ссылка становится `<a href>` в HTML и полным адресом в PNG.
+        # ссылка становится `<a href>` в HTML (v82: HTML — единственный вид
+        # страницы дела).
         try:
             restored = dossier.restore_material_links(fields, case)
         except Exception:
@@ -9482,14 +9506,18 @@ class MainWindow(QMainWindow):
                        links=len(fields.get("materials_links") or []))
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            pages = dossier.render_dossier_png(fields,
-                                               self._document_gov_assets())
-            png_paths = dossier.save_dossier_pages(pages, folder, "Дело")
+            # v82 (пункт 5 «Обратная связь.docx», решение `dossier_html_only`):
+            # «На этапе „Дело“ а именно в папке „Дело — итог по обращению“ не
+            # формируй .png файлы, только .html». Печать страниц дела в PNG
+            # здесь больше не вызывается: в папке остаются HTML, заявка,
+            # ИИ-ответ и «Проверка дела». Сами функции печати страниц дела в
+            # `dossier.py` сохранены — их проверяют пины прежних выпусков,
+            # а продукт ими больше не пользуется.
+            png_paths = []
             # v78 (решение `number_only_html`): в имени страницы дела остаётся
             # только номер делопроизводства — «DJA-02122026JR-01.html».
             # Префикс «Дело-» убран по замечанию пользователя («в составе
-            # названия „Дело-“ не пишется»); страницы PNG при этом остаются
-            # «Дело — стр. 1.png», «Дело — стр. 2.png», как сейчас.
+            # названия „Дело-“ не пишется»).
             html_path = folder / (
                 f"{fields.get('number') or case.number}.html")
             html_path.write_text(dossier.dossier_html(fields, case.number),
@@ -9510,7 +9538,8 @@ class MainWindow(QMainWindow):
                     "\n".join(f"• {note}" for note in notes), encoding="utf-8")
             except Exception:
                 diag.exception("gov.dossier.notes")
-        case.set_dossier(answer=saved_text, png=str(png_paths[0]) if png_paths else "",
+        # v82 (`dossier_html_only`): поля PNG у дела больше нет — только HTML.
+        case.set_dossier(answer=saved_text, png="",
                          html=str(html_path), folder=str(folder),
                          when=datetime.now().strftime("%d.%m.%Y %H:%M"),
                          stale=False, **{key: fields.get(key, "")
@@ -9518,7 +9547,7 @@ class MainWindow(QMainWindow):
         case.add_dossier_history({
             "number": fields.get("number", ""),
             "when": datetime.now().strftime("%d.%m.%Y %H:%M"),
-            "png": str(png_paths[0]) if png_paths else "",
+            "png": "",
             "html": str(html_path)})
         try:
             self._document_case_store(self._gov_mode).save(case)
@@ -9529,11 +9558,10 @@ class MainWindow(QMainWindow):
                    pages=len(png_paths), links=links, notes=len(notes),
                    html=str(html_path), case=str(case.number))
         # v72 (решение `system_browser`): страница дела открывается сразу —
-        # ссылки раздела VI в ней кликабельны, а в PNG они только напечатаны.
+        # ссылки раздела VI в ней кликабельны.
         opened = self._open_dossier_page(html_path)
         self._set_status(
-            f"Итоговое дело {fields.get('number', '')} собрано: {len(png_paths)} "
-            f"стр. PNG + страница HTML"
+            f"Итоговое дело {fields.get('number', '')} собрано: страница HTML"
             + (" открыта в браузере" if opened else f": {html_path}")
             + (f"; замечаний: {len(notes)}" if notes else ""),
             THEME["ok"] if not notes else "#f59e0b")
@@ -9545,8 +9573,8 @@ class MainWindow(QMainWindow):
                 diag.exception("gov.dossier.refresh")
         # v80 (решение `auto_node_same_number`): пробелы самопроверки сами
         # поднимают «Дело-уточнение» с тем же номером — ИИ вернёт прямые
-        # ссылки и недостающие разделы, а страница и PNG пересоберутся из
-        # нового ответа. Ровно один автозапрос на дело.
+        # ссылки и недостающие разделы, а страница HTML пересоберётся из
+        # нового ответа (v82: PNG у дела больше нет). Ровно один автозапрос.
         if (fields and dossier.dossier_clarify_due(notes)
                 and case.dossier_clarify_allowed()
                 and not str(row.get("clarify_pending") or "")):
@@ -9563,7 +9591,7 @@ class MainWindow(QMainWindow):
                 self._set_status(
                     f"Дело {fields.get('number', '')} собрано с замечаниями — "
                     "ушло «Дело-уточнение»: ИИ вернёт прямые ссылки и "
-                    "недостающие разделы, страница и PNG пересоберутся",
+                    "недостающие разделы, страница HTML пересоберётся",
                     "#f59e0b")
         # v76 (решение пользователя `queue_fix`): очередь поднимается и после
         # ответа по «Делу» — за ним может стоять заявка уточнения.

@@ -261,7 +261,9 @@ class DossierTests(unittest.TestCase):
         main = _src(MAIN)
         apply_body = _method(main, "_apply_gov_dossier")
         self.assertIn("dossier.parse_dossier", apply_body)
-        self.assertIn("dossier.render_dossier_png", apply_body)
+        # v82 (`dossier_html_only`): дело собирается только в HTML — печати
+        # страниц в PNG в обработчике больше нет.
+        self.assertNotIn("dossier.render_dossier_png(fields", apply_body)
         self.assertIn("dossier.dossier_html", apply_body)
         self.assertIn("_open_dossier_page", apply_body)
         self.assertIn("check_dossier", apply_body)

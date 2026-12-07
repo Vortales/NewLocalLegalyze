@@ -383,8 +383,18 @@ class DossierFileNameTests(unittest.TestCase):
         self.assertRegex(block, r"html_path = folder / \(\s*\n?\s*f\"\{fields\.get\('number'\)")
 
     def test_png_stem_is_still_delo(self):
+        """v82 (`dossier_html_only`): в папке дела PNG больше не формируется.
+
+        Прежнее правило «основа имени страниц PNG — „Дело“» проверяется на
+        самой функции `dossier.save_dossier_pages` (она сохранена и работает
+        так же), а обработчик дела её не вызывает: в папке «Дело — итог по
+        обращению» остаются только HTML, заявка, ИИ-ответ и проверка.
+        """
         block = _method(_src(MAIN), "_apply_gov_dossier")
-        self.assertIn('dossier.save_dossier_pages(pages, folder, "Дело")', block)
+        self.assertNotIn("save_dossier_pages", block)
+        self.assertIn("png_paths = []", block)
+        source = _src("dossier.py")
+        self.assertIn('f"{stem} — стр. {index}.png"', source)
 
     def test_comment_explains_the_decision(self):
         block = _method(_src(MAIN), "_apply_gov_dossier")

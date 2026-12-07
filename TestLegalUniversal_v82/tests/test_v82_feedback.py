@@ -355,5 +355,72 @@ class StampTiltTests(unittest.TestCase):
             self.assertNotEqual(flat.tobytes(), tilted.tobytes())
 
 
+# --------------------------------------------------------------------------- #
+#  Пункт 4: лишние окна браузера при «новом диалоге» (`soft_fresh_chat`)
+# --------------------------------------------------------------------------- #
+
+class FreshChatTests(unittest.TestCase):
+    """Мягкая перезагрузка страницы: нового окна Chrome не появляется."""
+
+    def test_page_is_remembered_before_the_worker_is_dropped(self):
+        source = _method("main.py", "MainWindow",
+                         "_restart_browser_for_fresh_chat")
+        remembered = source.find('"page", None')
+        dropped = source.find("\n        self.worker = None")
+        self.assertGreater(remembered, 0)
+        self.assertGreater(dropped, remembered)
+        self.assertIn("_fresh_chat_reload_page(fresh_page)", source)
+
+    def test_soft_path_navigates_the_existing_page(self):
+        source = _method("main.py", "MainWindow", "_fresh_chat_reload_page")
+        self.assertIn("def _fresh_chat_reload_page(self, page=None)", source)
+        self.assertIn('page.send("Page.navigate", {"url": URL}, timeout=10)',
+                      source)
+        self.assertIn("_start_web_automation()", source)
+        # Жёсткий перезапуск (новое окно браузера) — только сторожем, если
+        # страница так и не ожила.
+        self.assertNotIn("_restart_browser_hard(", source)
+
+    def test_hard_restart_stays_the_fallback(self):
+        source = _method("main.py", "MainWindow",
+                         "_restart_browser_for_fresh_chat")
+        hard_at = source.find("_restart_browser_hard(")
+        soft_at = source.find("_fresh_chat_reload_page(fresh_page)")
+        self.assertGreater(hard_at, soft_at)
+        watchdog = _method("main.py", "MainWindow", "_fresh_chat_reload_watchdog")
+        self.assertIn("_restart_browser_hard(", watchdog)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 5: «Дело — итог по обращению» без PNG (`dossier_html_only`)
+# --------------------------------------------------------------------------- #
+
+class DossierHtmlOnlyTests(unittest.TestCase):
+    """В папке дела остаётся только HTML: страницы PNG не формируются."""
+
+    def setUp(self):
+        self.block = _method("main.py", "MainWindow", "_apply_gov_dossier")
+
+    def test_no_png_is_rendered_or_saved(self):
+        self.assertNotIn("dossier.render_dossier_png(", self.block)
+        self.assertNotIn("dossier.save_dossier_pages(", self.block)
+        self.assertIn("png_paths = []", self.block)
+
+    def test_html_is_still_written_and_opened(self):
+        self.assertIn("dossier.dossier_html", self.block)
+        self.assertIn("html_path.write_text", self.block)
+        self.assertIn("_open_dossier_page(html_path)", self.block)
+        self.assertIn('png=""', self.block)
+
+    def test_status_speaks_about_html_only(self):
+        self.assertIn("собрано: страница HTML", self.block)
+        self.assertNotIn("стр. PNG", self.block)
+
+    def test_render_functions_are_kept_for_history(self):
+        source = _src("dossier.py")
+        self.assertIn("def render_dossier_png(", source)
+        self.assertIn("def save_dossier_pages(", source)
+
+
 if __name__ == "__main__":
     unittest.main()
