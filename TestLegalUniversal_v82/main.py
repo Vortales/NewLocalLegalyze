@@ -289,6 +289,10 @@ SEND_FAIL_FALLBACK = "чат не принял заявку"
 
 # --- поведение лишних окон браузера ---
 CLOSE_STRAY_WINDOWS = True    # после скрытия закрывать лишнее окно приложения
+#: v82 (`trial_30_days`): код выхода, когда срок тестовой версии истёк
+#: или мировое время из сети получить не удалось.
+EXIT_TRIAL_BLOCKED = 17
+
 TASKBAR_DELETE_TAB = False    # v22 (ОШИБКИ.md № 10): отключаем COM ITaskbarList.
                               # Стиль WS_EX_TOOLWINDOW гарантированно и чисто
                               # скрывает окно из панели задач без вызовов COM,
@@ -11995,6 +11999,13 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(BASE_QSS)
 
+    # v82 (пункт 1 «Обратная связь.docx»): 30-дневный лимит тестовой версии.
+    # Мировое время берётся из сети (NTP, затем HTTPS-заголовок Date), срок
+    # считается от `config.RELEASE_DATE`. Времени из сети нет или месяц прошёл
+    # — показываем причину и выходим: рабочее окно не создаётся вовсе.
+    if not _trial_gate_or_exit():
+        sys.exit(EXIT_TRIAL_BLOCKED)
+
     # ── v26: АВТОРИЗАЦИИ НЕТ ────────────────────────────────────────────────
     # Раньше здесь открывалось окно «Вход в аккаунт» (логин/пароль/HWID) и
     # блокировало запуск. Теперь приложение стартует сразу с работы.
@@ -12030,6 +12041,46 @@ def main():
     force_topmost(int(window.winId()))
 
     sys.exit(app.exec())
+
+
+def _trial_gate_or_exit() -> bool:
+    """Проверка 30-дневного лимита при запуске (v82, `startup_only`).
+
+    Возвращает True, когда запуск разрешён. Иначе показывает окно с причиной
+    (срок истёк / нет мирового времени / нет даты выпуска) и возвращает False:
+    `main()` выходит с кодом `EXIT_TRIAL_BLOCKED`, рабочее окно не создаётся.
+
+    Проверка одна и только при старте — среди сессии срок не переспрашивается
+    (решение пользователя `startup_only`).
+    """
+    try:
+        import trial_gate
+        result = trial_gate.check()
+    except Exception:
+        diag.exception("main.trial_gate")
+        return False
+    if result.get("allowed"):
+        left = trial_gate.days_left_text(result)
+        if left:
+            diag.event("trial.allowed", days_left=result.get("days_left"),
+                       source=str(result.get("source") or "")[:80])
+        return True
+    _trial_gate_or_exit.last_reason = str(result.get("reason") or "")
+    title, text = trial_gate.block_text(result)
+    diag.event("trial.blocked", reason=_trial_gate_or_exit.last_reason,
+               release=str(result.get("release") or ""),
+               expiry=str(result.get("expiry") or ""),
+               source=str(result.get("source") or "")[:80])
+    try:
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setStandardButtons(QMessageBox.StandardButton.Close)
+        box.exec()
+    except Exception:
+        diag.exception("main.trial_gate_dialog")
+    return False
 
 
 @stage
