@@ -287,6 +287,14 @@ SEND_FAIL_REASONS = {
 }
 SEND_FAIL_FALLBACK = "чат не принял заявку"
 
+# --- v82, пункт 10 «Обратная связь.docx»: надпись обратной связи ---
+#: Текст надписи между полем состояний и «промт:x» (решение `feedback_label`:
+#: обычный текст, не кнопка и не ссылка).
+FEEDBACK_LABEL_TEXT = "обратная связь ds:insideofdead"
+#: Статус, при котором надпись видна (решение `feedback_when`: сравнение
+#: буквальное, при любом другом тексте статуса надпись скрыта).
+FEEDBACK_STATUS_READY = "Готов к работе"
+
 # --- поведение лишних окон браузера ---
 CLOSE_STRAY_WINDOWS = True    # после скрытия закрывать лишнее окно приложения
 #: v82 (`trial_30_days`): код выхода, когда срок тестовой версии истёк
@@ -4804,6 +4812,24 @@ class MainWindow(QMainWindow):
         )
         bottom_layout.addWidget(self.status_label)
 
+        # v82 (пункт 10 «Обратная связь.docx», решения `feedback_label` и
+        # `feedback_when`): между полем состояний («Готов к работе») и
+        # «промт:x» показывается надпись «обратная связь ds:insideofdead» —
+        # и только тогда, когда статус слева принимает значение «Готов к
+        # работе». При любом другом тексте статуса (включая «Подключение…»)
+        # надпись скрыта. Это ОБЫЧНЫЙ текст: не кнопка и не ссылка, нажать на
+        # неё нельзя, курсор не меняется, адреса не открываются.
+        self.feedback_label = QLabel(FEEDBACK_LABEL_TEXT)
+        self.feedback_label.setStyleSheet(
+            f"color: {THEME['muted']}; font-size: 9px; border: none;"
+        )
+        self.feedback_label.setToolTip(FEEDBACK_LABEL_TEXT)
+        self.feedback_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.NoTextInteraction)
+        self.feedback_label.setCursor(Qt.CursorShape.ArrowCursor)
+        self.feedback_label.hide()
+        bottom_layout.addWidget(self.feedback_label)
+
         bottom_layout.addStretch()
 
         self.prompt_label = QLabel("промт: —")
@@ -4816,6 +4842,7 @@ class MainWindow(QMainWindow):
 
         self._update_query_label()
         self._update_prompt_label()
+        self._update_feedback_label()
 
         for w in (self.overlay_top, self.overlay_left, self.overlay_right, self.overlay_bottom):
             w.raise_()
@@ -4832,6 +4859,22 @@ class MainWindow(QMainWindow):
         sel = self.cfg.get("selected_prompt", "")
         self.prompt_label.setText(f"промт: {prompt_display_name(sel) if sel else '—'}")
 
+    def _update_feedback_label(self):
+        """Видимость надписи «обратная связь ds:insideofdead» (v82).
+
+        Решение пользователя `feedback_when`: надпись показывается ТОЛЬКО
+        когда текст статуса буквально равен «Готов к работе». Сравнение
+        буквальное — без приведения регистра и без поиска подстроки, поэтому
+        «Подключение…», «Готов к работе. Постановление собрано» и пустой
+        статус оставляют надпись скрытой.
+        """
+        label = getattr(self, "feedback_label", None)
+        if label is None:
+            return
+        ready = str(getattr(self, "_status_text", "") or "") \
+            == FEEDBACK_STATUS_READY
+        label.setVisible(bool(ready))
+
     def _set_status(self, text: str, color: str = None):
         """Строка состояния внизу главного окна (v76).
 
@@ -4846,6 +4889,7 @@ class MainWindow(QMainWindow):
             f"color: {color or THEME['muted']}; font-size: 9px; border: none;"
         )
         self.status_label.setToolTip(text)
+        self._update_feedback_label()
         self.status_label.setText(self._elided_status(text))
 
     def _status_room(self) -> int:
@@ -4855,10 +4899,18 @@ class MainWindow(QMainWindow):
         if bar is None or label is None:
             return 0
         room = int(bar.width())
-        for widget in (getattr(self, "prompt_label", None),
+        for widget in (getattr(self, "feedback_label", None),
+                       getattr(self, "prompt_label", None),
                        getattr(self, "dot_label", None)):
-            if widget is not None:
-                room -= int(widget.sizeHint().width())
+            # v82: надпись «обратная связь ds:insideofdead» занимает место
+            # только когда видна — иначе строка состояния обрезалась бы «…»
+            # раньше времени.
+            if widget is None:
+                continue
+            if widget is getattr(self, "feedback_label", None) \
+                    and not widget.isVisible():
+                continue
+            room -= int(widget.sizeHint().width())
         # отступы полосы (12 + 12), промежутки (8 + 8) и запас на «…»
         return room - 24 - 16 - 8
 

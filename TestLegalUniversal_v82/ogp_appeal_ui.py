@@ -52,8 +52,10 @@ class OgpAppealDialog(QDialog):
         self._drag_pos = None
 
         self.setWindowTitle("Документы — Обращение в ОГП")
-        self.setMinimumSize(1020, 700)
-        self.resize(1180, 860)
+        # v82 (`ogp_one_column`): анкета в одну колонку — окно уже, лист
+        # читается сверху вниз без прыжка глаза между половинами.
+        self.setMinimumSize(880, 700)
+        self.resize(1000, 900)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -122,12 +124,22 @@ class OgpAppealDialog(QDialog):
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         page = QWidget()
         page.setObjectName("Sheet")
-        columns = QHBoxLayout(page)
-        columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(14)
+        # v82 (пункт 8 «Обратная связь.docx», решение `ogp_one_column`):
+        # «Обращение в ОГП -> обьекты сьезжают вправо после пункта 4., сделай
+        # чтобы не было обьектов справа, все в один ряд». Анкета идёт ОДНОЙ
+        # колонкой: разделы 1–3, затем 4–8 и блок готового обращения. Прежние
+        # две колонки (`QHBoxLayout` с `_build_left` и `_build_right`) ставили
+        # раздел 4 правее раздела 1, и всё, что ниже четвёртого пункта,
+        # визуально съезжало в правую половину листа.
+        # Пары полей ВНУТРИ раздела остаются рядом — они в одном ряду и не
+        # съезжают: «ID-карта» и «Телефон», «Электронная почта» и «Discord»,
+        # «Идентификационный знак» и «Организация», «Дата и время» и «Место».
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(12)
 
-        columns.addLayout(self._build_left(), 1)
-        columns.addLayout(self._build_right(), 1)
+        column.addLayout(self._build_sections_start())
+        column.addLayout(self._build_sections_end())
         scroll.setWidget(page)
         root.addWidget(scroll, 1)
 
@@ -157,7 +169,13 @@ class OgpAppealDialog(QDialog):
 
         self._refresh_buttons()
 
-    def _build_left(self):
+    def _build_sections_start(self):
+        """Разделы 1–3 анкеты: заявитель, предмет обращения, нарушитель (v82).
+
+        Одна колонка (решение `ogp_one_column`): метод возвращает вертикальный
+        блок, который `_build` ставит в общую колонку листа перед разделами
+        4–8. Пары полей внутри раздела остались в своих рядах.
+        """
         left = QVBoxLayout()
         left.setSpacing(5)
         left.addWidget(self._label("1. Заявитель", "Section"))
@@ -225,10 +243,16 @@ class OgpAppealDialog(QDialog):
         org_box.addWidget(self.fields["offender_org"])
         row3.addLayout(org_box)
         left.addLayout(row3)
-        left.addStretch()
+        # v82: растяжки между разделами больше нет — в одной колонке она
+        # разрывала лист между разделом 3 и разделом 4.
         return left
 
-    def _build_right(self):
+    def _build_sections_end(self):
+        """Разделы 4–8 и готовое обращение от ИИ (v82, `ogp_one_column`).
+
+        Блок продолжает ту же колонку, что и разделы 1–3: справа от анкеты
+        больше ничего нет.
+        """
         right = QVBoxLayout()
         right.setSpacing(5)
 

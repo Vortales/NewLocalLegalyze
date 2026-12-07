@@ -592,5 +592,133 @@ class DecreeAutoFirstTests(unittest.TestCase):
         self.assertIn("ogp_stages.node_caption(self.case)", source)
 
 
+# --------------------------------------------------------------------------- #
+#  Пункт 8: «Обращение в ОГП» — одна колонка разделов (`ogp_one_column`)
+# --------------------------------------------------------------------------- #
+
+class OgpOneColumnTests(unittest.TestCase):
+    """Анкета ОГП идёт сверху вниз: справа от разделов ничего нет."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source = _src("ogp_appeal_ui.py")
+        cls.build = _method("ogp_appeal_ui.py", "OgpAppealDialog", "_build")
+
+    def test_page_layout_is_a_single_column(self):
+        self.assertIn("column = QVBoxLayout(page)", self.build)
+        self.assertNotIn("QHBoxLayout(page)", self.source)
+        self.assertIn("column.addLayout(self._build_sections_start())",
+                      self.build)
+        self.assertIn("column.addLayout(self._build_sections_end())",
+                      self.build)
+
+    def test_two_column_builders_are_gone(self):
+        self.assertNotIn("def _build_left(", self.source)
+        self.assertNotIn("def _build_right(", self.source)
+        self.assertIn("def _build_sections_start(self):", self.source)
+        self.assertIn("def _build_sections_end(self):", self.source)
+
+    def test_sections_follow_one_another_in_order(self):
+        marks = ["1. Заявитель",
+                 "2. Предмет обращения (Регламент подачи обращений)",
+                 "3. Сведения о нарушителе",
+                 "4. Событие",
+                 "5. Что произошло",
+                 "6. Доказательства и ссылки",
+                 "7. Ссылки к форме",
+                 "8. Что просите (необязательно)",
+                 "Готовое обращение от ИИ (BB-код)"]
+        positions = [self.source.index(mark) for mark in marks]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_no_stretch_splits_the_column(self):
+        first = _func(self.source, "_build_sections_start")
+        self.assertNotIn("addStretch()", first)
+
+    def test_pairs_inside_a_section_stay_side_by_side(self):
+        # Пары полей раздела остаются в одном ряду: «ID-карта» и «Телефон»,
+        # «Электронная почта» и «Discord», «Идентификационный знак» и
+        # «Организация», «Дата и время» и «Место». Ищем внутри самих разделов,
+        # а не по всему файлу: слова «Место» и «Организация» встречаются ещё и
+        # в подсказках полей.
+        start = _func(self.source, "_build_sections_start")
+        end = _func(self.source, "_build_sections_end")
+        self.assertGreaterEqual(start.count("row"), 4)
+        self.assertGreaterEqual(self.source.count("QHBoxLayout()"), 4)
+        for block, pair in ((start, ("ID-карта", "Телефон (из «Шаблон»)")),
+                            (start, ("Электронная почта (из «Шаблон»)",
+                                     "Discord (необязательно)")),
+                            (start, ("Идентификационный знак", "Организация")),
+                            (end, ("Дата и время", "Место"))):
+            self.assertIn(pair[0], block)
+            self.assertIn(pair[1], block)
+            self.assertLess(block.index(pair[0]), block.index(pair[1]))
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 10: надпись обратной связи в строке состояния (`feedback_label`)
+# --------------------------------------------------------------------------- #
+
+class FeedbackLabelTests(unittest.TestCase):
+    """«обратная связь ds:insideofdead» — между статусом и «промт:x»."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main = _src("main.py")
+        cls.chrome = _method("main.py", "MainWindow", "_build_chrome_ui")
+
+    def test_constants_carry_the_user_wording(self):
+        self.assertIn('FEEDBACK_LABEL_TEXT = "обратная связь ds:insideofdead"',
+                      self.main)
+        self.assertIn('FEEDBACK_STATUS_READY = "Готов к работе"', self.main)
+
+    def test_label_stands_between_status_and_prompt(self):
+        status_at = self.chrome.index("bottom_layout.addWidget(self.status_label)")
+        feedback_at = self.chrome.index(
+            "bottom_layout.addWidget(self.feedback_label)")
+        stretch_at = self.chrome.index("bottom_layout.addStretch()")
+        prompt_at = self.chrome.index(
+            "bottom_layout.addWidget(self.prompt_label)")
+        self.assertLess(status_at, feedback_at)
+        self.assertLess(feedback_at, stretch_at)
+        self.assertLess(stretch_at, prompt_at)
+
+    def test_label_is_plain_text_and_not_clickable(self):
+        self.assertIn("Qt.TextInteractionFlag.NoTextInteraction", self.chrome)
+        self.assertIn("Qt.CursorShape.ArrowCursor", self.chrome)
+        # Надпись не кликается: ни сигнала ссылки, ни внешнего адреса, ни
+        # разметки в тексте. Проверяем сам виджет и правило его показа, а не
+        # весь main.py: `<a href>` законно встречается в комментарии про
+        # ссылки раздела VI страницы дела.
+        label_code = self.chrome + _method(
+            "main.py", "MainWindow", "_update_feedback_label")
+        self.assertNotIn("linkActivated", label_code)
+        self.assertNotIn("setOpenExternalLinks", label_code)
+        self.assertNotIn("<a href", label_code)
+        self.assertNotIn("mousePressEvent", label_code)
+
+    def test_label_starts_hidden(self):
+        self.assertIn("self.feedback_label.hide()", self.chrome)
+
+    def test_visibility_follows_the_literal_ready_status(self):
+        helper = _method("main.py", "MainWindow", "_update_feedback_label")
+        self.assertIn("FEEDBACK_STATUS_READY", helper)
+        self.assertIn("label.setVisible(bool(ready))", helper)
+        # Сравнение буквальное: без lower() и без «вхождения» подстроки.
+        self.assertNotIn(".lower()", helper)
+        self.assertNotIn(" in str(", helper)
+
+    def test_status_setter_refreshes_the_label(self):
+        setter = _method("main.py", "MainWindow", "_set_status")
+        self.assertIn("self._update_feedback_label()", setter)
+        self.assertLess(setter.index("self._update_feedback_label()"),
+                        setter.index("self._elided_status(text)"))
+
+    def test_status_room_counts_the_label_only_when_visible(self):
+        room = _method("main.py", "MainWindow", "_status_room")
+        self.assertIn('getattr(self, "feedback_label", None)', room)
+        self.assertIn("isVisible()", room)
+
+
 if __name__ == "__main__":
     unittest.main()
