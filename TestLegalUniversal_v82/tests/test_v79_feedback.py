@@ -692,15 +692,29 @@ class StampConstantsTests(unittest.TestCase):
     текст»."""
 
     def test_iad_stamp_is_240_px(self):
-        self.assertEqual(240, doc_render.IAD_STAMP_SIZE)
+        """v79 дал 240 px; v82 (`stamp_uniform_264`) — 240 + 10% = 264 px."""
+        self.assertEqual(240, doc_render.IAD_STAMP_SIZE_V79)
+        self.assertEqual(int(round(240 * 1.10)), doc_render.IAD_STAMP_SIZE)
+        self.assertEqual(264, doc_render.IAD_STAMP_SIZE)
 
     def test_iad_stamp_is_larger_than_the_government_one(self):
-        self.assertGreater(doc_render.IAD_STAMP_SIZE, doc_render.GOV_STAMP_SIZE)
+        """v82: размер один на оба бланка — печать IAD не больше прокурорской.
+
+        Прежнее правило v79 «IAD крупнее Прокурора» отменено пунктом 3
+        «Обратная связь.docx»: «все stamp_x.png приведи к единому размеру».
+        """
+        self.assertEqual(doc_render.IAD_STAMP_SIZE, doc_render.GOV_STAMP_SIZE)
+        self.assertEqual(doc_render.STAMP_UNIFORM_SIZE,
+                         doc_render.IAD_STAMP_SIZE)
 
     def test_government_stamp_is_unchanged(self):
-        """Прокурор/ОГП не трогаем: те же 165 px (`330 // 2`) с v34."""
-        self.assertEqual(330 // 2, doc_render.GOV_STAMP_SIZE)
-        self.assertEqual(165, doc_render.GOV_STAMP_SIZE)
+        """v82: бланк Прокурора/ОГП печатается тем же единым размером 264 px.
+
+        Прежние 165 px v34 остались полом уменьшения при нехватке места
+        (`MIN_IAD_STAMP_SIZE`), а не рабочим размером.
+        """
+        self.assertEqual(264, doc_render.GOV_STAMP_SIZE)
+        self.assertEqual(330 // 2, doc_render.MIN_IAD_STAMP_SIZE)
 
     def test_shifts_are_small(self):
         """«Капельку вправо» и «немного вверх» — сдвиги меньше самой печати."""
@@ -711,8 +725,10 @@ class StampConstantsTests(unittest.TestCase):
 
     def test_iad_stamp_never_shrinks_below_v78(self):
         """Пол уменьшения — прежние 165 px: бланк не становится хуже v78."""
-        self.assertEqual(doc_render.GOV_STAMP_SIZE,
-                         doc_render.MIN_IAD_STAMP_SIZE)
+        self.assertEqual(165, doc_render.MIN_IAD_STAMP_SIZE)
+        self.assertEqual(330 // 2, doc_render.MIN_IAD_STAMP_SIZE)
+        self.assertLess(doc_render.MIN_IAD_STAMP_SIZE,
+                        doc_render.STAMP_UNIFORM_SIZE)
 
     def test_footer_clearance_is_kept(self):
         self.assertEqual(100, doc_render.FOOTER_CLEARANCE)
@@ -722,22 +738,25 @@ class StampGeometryTests(unittest.TestCase):
     """`stamp_geometry` — чистая функция: проверяется без рендера PNG."""
 
     def test_iad_geometry_on_an_empty_page(self):
-        self.assertEqual((240, 1898, 380), doc_render.stamp_geometry(0))
+        # v82: единые 264 px, прежние сдвиги IAD (вправо 40, вверх 20).
+        self.assertEqual((264, 1874, 392), doc_render.stamp_geometry(0))
 
     def test_iad_geometry_on_a_usual_page(self):
-        self.assertEqual((240, 1898, 380), doc_render.stamp_geometry(1315))
+        self.assertEqual((264, 1874, 392), doc_render.stamp_geometry(1315))
 
     def test_government_geometry_is_the_v78_one(self):
-        self.assertEqual((165, 1993, 302), doc_render.stamp_geometry(0, True))
-        self.assertEqual((165, 1993, 302),
+        """v82: бланк Прокурора/ОГП — тот же единый размер, без сдвигов IAD."""
+        self.assertEqual((264, 1894, 352), doc_render.stamp_geometry(0, True))
+        self.assertEqual((264, 1894, 352),
                          doc_render.stamp_geometry(1315, True))
 
     def test_iad_stamp_is_shifted_right_and_up(self):
+        """Сдвиги v79 остались: IAD правее и выше; размер с v82 один."""
         size, top, center_x = doc_render.stamp_geometry(0)
         gov_size, gov_top, gov_center_x = doc_render.stamp_geometry(0, True)
         self.assertGreater(center_x, gov_center_x)
         self.assertLess(top, gov_top)
-        self.assertGreater(size, gov_size)
+        self.assertEqual(size, gov_size)
 
     def test_stamp_never_rises_above_the_text(self):
         """Правило v34 «налезала на текст» приоритетнее нового размера."""
@@ -780,23 +799,37 @@ class StampGeometryTests(unittest.TestCase):
         self.assertGreater(size, doc_render.MIN_IAD_STAMP_SIZE)
 
     def test_long_document_shrinks_the_stamp_but_not_below_v78(self):
-        """Таблица v79: 2012 → 218 px, 2100 и 2200 → прежние 165 px."""
+        """Таблица v82: 2012 → 218 px, 2050 → 180 px, 2100 и 2200 → 165 px."""
         self.assertEqual(218, doc_render.stamp_geometry(2012)[0])
+        self.assertEqual(180, doc_render.stamp_geometry(2050)[0])
         self.assertEqual(165, doc_render.stamp_geometry(2100)[0])
         self.assertEqual(165, doc_render.stamp_geometry(2200)[0])
 
     def test_government_stamp_never_shrinks(self):
-        for text_bottom in (0, 1315, 2012, 2100, 2200):
+        """v82: на бланке Прокурора действуют те же ограничения v34/v79.
+
+        Пока под текстом есть высота — единые 264 px; впритык печать
+        уменьшается до доступной высоты, но не ниже прежних 165 px.
+        """
+        for text_bottom in (0, 1315, 1800):
             self.assertEqual(doc_render.GOV_STAMP_SIZE,
+                             doc_render.stamp_geometry(text_bottom, True)[0])
+        for text_bottom in (2012, 2050):
+            size = doc_render.stamp_geometry(text_bottom, True)[0]
+            self.assertLess(size, doc_render.GOV_STAMP_SIZE)
+            self.assertGreater(size, doc_render.MIN_IAD_STAMP_SIZE)
+        for text_bottom in (2100, 2200):
+            self.assertEqual(doc_render.MIN_IAD_STAMP_SIZE,
                              doc_render.stamp_geometry(text_bottom, True)[0])
 
     def test_240_px_is_about_30_mm(self):
-        """При 200 dpi: было ≈21 мм, стало ≈30 мм — «печать мала» закрыто."""
+        """При 200 dpi: v34 ≈21 мм, v79 ≈30 мм, v82 (264 px) ≈33,5 мм."""
         mm = doc_render.IAD_STAMP_SIZE / doc_render.DPI * 25.4
-        self.assertGreater(mm, 29)
-        self.assertLess(mm, 32)
-        old_mm = doc_render.GOV_STAMP_SIZE / doc_render.DPI * 25.4
-        self.assertLess(old_mm, 22)
+        self.assertGreater(mm, 33)
+        self.assertLess(mm, 34)
+        floor_mm = doc_render.MIN_IAD_STAMP_SIZE / doc_render.DPI * 25.4
+        self.assertLess(floor_mm, 22)
+        self.assertEqual(mm, doc_render.GOV_STAMP_SIZE / doc_render.DPI * 25.4)
 
     def test_missing_text_bottom_is_safe(self):
         self.assertEqual(doc_render.stamp_geometry(0),

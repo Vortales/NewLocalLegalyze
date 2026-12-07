@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 
@@ -35,22 +36,30 @@ MARGIN_TOP = 120
 MARGIN_BOTTOM = 150
 
 #: v34 (замечание «печать налезала на текст»): печать бланка Прокурора/ОГП —
-#: половина прежних 330 px. В v79 не меняется.
-GOV_STAMP_SIZE = 330 // 2                     # 165 px
-#: v79 (п.2 обратной связи «Постановление_79.7z», решение пользователя
-#: `iad_240`): «Печать мала, нужно увеличить stamp_lscsd.png и stamp_lspd.png и
-#: сместить капельку вправо и немного вверх, не заезжая на текст». 240 px при
-#: 200 dpi — это ≈30 мм, прежние 165 px давали ≈21 мм. Только бланки IAD:
-#: Прокурор/ОГП (`GOV_STAMP_SIZE`) и страницы «Дела» не трогаем.
-IAD_STAMP_SIZE = 240
+#: половина прежних 330 px (165 px). Так было в v34–v81.
+#: Прежний размер печати бланка IAD (v79, решение `iad_240`) — от него v82
+#: считает единый размер: 240 px ≈ 30 мм при 200 dpi.
+IAD_STAMP_SIZE_V79 = 240
+#: v82 (пункт 3 «Обратная связь.docx», решение `stamp_uniform_264`): «все
+#: stamp_x.png приведи к единому размеру как в LSCSD в „Постановление IAD и ID“
+#: и увеличь на 10% размер» — один размер печати на всех бланках постановлений:
+#: 240 px (LSCSD в IAD) + 10% = 264 px. Страницы «Дела» не трогаем.
+STAMP_SIZE_STEP = 1.10
+STAMP_UNIFORM_SIZE = int(round(IAD_STAMP_SIZE_V79 * STAMP_SIZE_STEP))   # 264 px
+GOV_STAMP_SIZE = STAMP_UNIFORM_SIZE
+IAD_STAMP_SIZE = STAMP_UNIFORM_SIZE
 #: Сдвиг печати IAD: «капельку вправо» и «немного вверх» (v79).
 IAD_STAMP_SHIFT_X = 40
 IAD_STAMP_SHIFT_UP = 20
 #: Запас до колонтитула («стр. N из M» рисуется на `PAGE_H - 84`): печать не
-#: должна его накрывать (v79).
+#: должна его накрывать (v79, с v82 — на обоих бланках).
 FOOTER_CLEARANCE = 100
-#: Ниже прежних 165 px печать IAD не уменьшается даже впритык к тексту (v79).
-MIN_IAD_STAMP_SIZE = GOV_STAMP_SIZE
+#: Ниже прежних 165 px печать не уменьшается даже впритык к тексту (v79):
+#: минимум v34–v81 сохранён, чтобы единый размер 264 px не вытеснял текст.
+MIN_IAD_STAMP_SIZE = 330 // 2                  # 165 px
+#: v82 (решение `stamp_random_tilt`): печать поворачивается на несколько
+#: градусов влево/вправо «для правдоподобности» — предел наклона, градусы.
+STAMP_TILT_MAX = 4.0
 
 INK = (24, 26, 32)
 MUTED = (90, 96, 108)
@@ -833,8 +842,16 @@ def load_asset(path: Path | None) -> Image.Image | None:
 
 
 def _paste_logo(page: Image.Image, path: Path | None, size: int, center_x: int, top: int,
-                opacity: float = 1.0) -> int:
-    """Вставляет герб/печать с сохранением пропорций. Возвращает нижнюю границу."""
+                opacity: float = 1.0, tilt: float | None = None) -> int:
+    """Вставляет герб/печать с сохранением пропорций. Возвращает нижнюю границу.
+
+    v82 (`stamp_random_tilt`): `tilt` — поворот в градусах против часовой
+    стрелки. Поворачивается только печать (её вызывает `_draw_footer` с углом
+    из `stamp_tilt`); герб и водяной знак идут без `tilt` и печатаются ровно,
+    как прежде. Полотно после поворота становится шире, поэтому картинка
+    центрируется по `center_x` и по прежней верхней границе — место печати на
+    листе не «уезжает» от подписи и колонтитула.
+    """
     stamp = load_asset(path)
     if stamp is None:
         return top
@@ -843,8 +860,13 @@ def _paste_logo(page: Image.Image, path: Path | None, size: int, center_x: int, 
     if opacity < 1.0:
         alpha = stamp.split()[-1].point(lambda a: int(a * opacity))
         stamp.putalpha(alpha)
-    page.alpha_composite(stamp, (center_x - stamp.width // 2, top))
-    return top + stamp.height
+    bottom = top + stamp.height
+    layer = stamp
+    if tilt:
+        layer = stamp.rotate(float(tilt), resample=Image.BICUBIC, expand=True)
+    page.alpha_composite(layer, (center_x - layer.width // 2,
+                                 top - (layer.height - stamp.height) // 2))
+    return bottom
 
 
 def _watermark(page: Image.Image, path: Path | None, opacity: float = 0.10) -> None:
@@ -1148,24 +1170,26 @@ def _draw_signature(page: Image.Image, text: str, font, right: int, baseline_y: 
 
 
 def stamp_geometry(text_bottom, government: bool = False) -> tuple:
-    """Куда и какого размера положить печать на последней странице (v79).
+    """Куда и какого размера положить печать на последней странице (v82).
 
     Возвращает `(stamp_size, stamp_top, stamp_center_x)`.
 
-    Бланк Прокурора/ОГП остаётся в геометрии v34–v78: печать 165 px
-    (`GOV_STAMP_SIZE`), без сдвигов — пользователь просил её не трогать.
+    v79: бланк IAD — 240 px, сдвинут «капельку вправо» (`IAD_STAMP_SHIFT_X`) и
+    «немного вверх» (`IAD_STAMP_SHIFT_UP`); бланк Прокурора/ОГП оставался в
+    геометрии v34–v78 (165 px, без сдвигов).
 
-    Бланк IAD с v79 крупнее: 240 px (`IAD_STAMP_SIZE`, ≈30 мм при 200 dpi
-    вместо ≈21 мм), сдвинут «капельку вправо» (`IAD_STAMP_SHIFT_X`) и «немного
-    вверх» (`IAD_STAMP_SHIFT_UP`) — замечание «Печать мала, нужно увеличить
-    stamp_lscsd.png и stamp_lspd.png и сместить капельку вправо и немного вверх,
-    не заезжая на текст».
+    v82 (пункт 3 «Обратная связь.docx», решение `stamp_uniform_264`): «все
+    stamp_x.png приведи к единому размеру как в LSCSD в „Постановление IAD и
+    ID“ и увеличь на 10% размер» — ОБА бланка постановлений печатаются одним
+    размером 264 px (240 + 10%). Страницы «Дела» не трогаем: у «Дела» своя
+    печать в HTML (`.sign .stamp`), и её размер задан в CSS.
 
-    Оба прежних правила приоритетнее размера: печать НЕ поднимается выше
+    Вместе с единым размером на бланк Прокурора/ОГП распространены прежние
+    ограничения v34/v79 — они приоритетнее размера: печать НЕ поднимается выше
     последней строки текста (`text_bottom + 8`, замечание v34 «налезала на
-    текст») и НЕ накрывает колонтитул «стр. N из M». Если на последней странице
-    текста столько, что 240 px не помещаются, печать уменьшается до доступной
-    высоты, но не ниже прежних 165 px — то есть бланк не становится хуже v78.
+    текст») и НЕ накрывает колонтитул «стр. N из M». Если места впритык,
+    печать уменьшается до доступной высоты, но не ниже прежних 165 px — то есть
+    бланк не становится хуже v78 даже на короткой странице.
     """
     stamp_size = GOV_STAMP_SIZE if government else IAD_STAMP_SIZE
     bottom = PAGE_H - MARGIN_BOTTOM
@@ -1175,16 +1199,27 @@ def stamp_geometry(text_bottom, government: bool = False) -> tuple:
         stamp_top -= IAD_STAMP_SHIFT_UP
     # не поднимаемся выше safe-линии текста
     stamp_top = max(stamp_top, safe_top)
-    if not government:
-        available = PAGE_H - FOOTER_CLEARANCE - stamp_top
-        if available < stamp_size:
-            stamp_size = max(MIN_IAD_STAMP_SIZE, int(available))
+    available = PAGE_H - FOOTER_CLEARANCE - stamp_top
+    if available < stamp_size:
+        stamp_size = max(MIN_IAD_STAMP_SIZE, int(available))
     # v35 (замечание): печать чуть правее — ближе к центру левой части,
     # чтобы не прилипала к полю и не спорила с подписью.
     stamp_center_x = MARGIN_X + stamp_size // 2 + 70
     if not government:
         stamp_center_x += IAD_STAMP_SHIFT_X
     return stamp_size, stamp_top, stamp_center_x
+
+
+def stamp_tilt() -> float:
+    """Угол поворота печати (v82, решение `stamp_random_tilt`).
+
+    Замечание пользователя: «Все „stamp_X.png“ относительно итогового .png
+    постановления поворачивай на несколько градусов влево/вправо для
+    правдоподобности». Угол выбирается заново при КАЖДОЙ печати документа в
+    пределах ±`STAMP_TILT_MAX` градусов: повторная печать той же заявки даёт
+    чуть иной наклон. Герб, водяной знак и страницы «Дела» не наклоняются.
+    """
+    return round(random.uniform(-STAMP_TILT_MAX, STAMP_TILT_MAX), 2)
 
 
 def _draw_footer(page: Image.Image, draw, doc, assets: DocAssets, page_no: int, total: int,
@@ -1198,12 +1233,14 @@ def _draw_footer(page: Image.Image, draw, doc, assets: DocAssets, page_no: int, 
     if last:
         # Печать слева. Геометрия — в `stamp_geometry`: там же история
         # замечаний (v34 «налезала на текст», v35 «чуть правее», v79 «печать
-        # мала» — 240 px на бланке IAD и прежние 165 px на бланке Прокурора).
+        # мала» — 240 px, v82 — единые 264 px на обоих бланках).
+        # v82 (`stamp_random_tilt`): печать поворачивается на несколько
+        # градусов — угол выбирается заново при каждой печати документа.
         if assets.stamp and Path(assets.stamp).is_file():
             stamp_size, stamp_top, stamp_center_x = stamp_geometry(
                 getattr(doc, "_text_bottom", 0), government)
             _paste_logo(page, assets.stamp, stamp_size, stamp_center_x,
-                        stamp_top, opacity=0.92)
+                        stamp_top, opacity=0.92, tilt=stamp_tilt())
 
         # Подпись справа: рукописный шрифт + должность под ней.
         f_script = assets.fonts.get(104, "script")

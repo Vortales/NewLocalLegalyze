@@ -1159,16 +1159,21 @@ class V34LegalCheckTests(unittest.TestCase):
 
     # ── оформление ──────────────────────────────────────────────────────────
     def test_stamp_is_half_size(self):
-        """Печать Прокурора — прежние 165 px, печать IAD с v79 крупнее."""
+        """v82: печать обоих бланков — единые 264 px (240 px v79 + 10%).
+
+        История размеров осталась в константах: v34 дал 165 px (теперь это
+        минимум при нехватке места), v79 — 240 px на бланке IAD (от него
+        считается единый размер v82, решение `stamp_uniform_264`).
+        """
         src = Path("doc_render.py").read_text(encoding="utf-8")
-        # v34: бланк Прокурора/ОГП — печать уменьшена вдвое и не налезает на текст.
-        self.assertIn("GOV_STAMP_SIZE = 330 // 2", src)
+        self.assertIn("IAD_STAMP_SIZE_V79 = 240", src)
+        self.assertIn("MIN_IAD_STAMP_SIZE = 330 // 2", src)
         self.assertNotIn("stamp_size = 330\n", src)
-        # v79 (решение пользователя `iad_240`): «Печать мала, нужно увеличить
-        # stamp_lscsd.png и stamp_lspd.png» — 240 px (≈30 мм при 200 dpi).
-        self.assertIn("IAD_STAMP_SIZE = 240", src)
-        self.assertIn("stamp_size = GOV_STAMP_SIZE if government else IAD_STAMP_SIZE"
-                      .replace("stamp_size = ", ""), src)
+        self.assertIn("STAMP_UNIFORM_SIZE = int(round(IAD_STAMP_SIZE_V79 "
+                      "* STAMP_SIZE_STEP))", src)
+        self.assertIn("GOV_STAMP_SIZE = STAMP_UNIFORM_SIZE", src)
+        self.assertIn("IAD_STAMP_SIZE = STAMP_UNIFORM_SIZE", src)
+        self.assertIn("GOV_STAMP_SIZE if government else IAD_STAMP_SIZE", src)
 
     def test_stamp_does_not_overlap_text(self):
         """Верх печати не поднимается выше последней строки текста."""

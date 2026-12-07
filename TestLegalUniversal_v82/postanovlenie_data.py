@@ -2057,8 +2057,41 @@ def appeal_folder(root, case_number) -> Path:
 #: как «Постановление №N».
 IAD_FOLDER_PREFIX = "Постановление №"
 
-#: Номер постановления IAD: «LSCSD-IAD-1», «LSPD-IAD-14», «IAD-7».
-_IAD_NUMBER = re.compile(r"^(?:([A-Z]{2,6})[-\s]*)?IAD[-\s]*(\d{1,4})$", re.IGNORECASE)
+#: Номер постановления ведомства: «LSCSD-IAD-1», «LSPD-IAD-14», «FIB-ID-1»,
+#: а также прежнее «IAD-7» без ведомственной части.
+#:
+#: v82 (пункт 2 «Обратная связь.docx», решение `fib_wrapper`): замечание
+#: «папка „FIB-ID-1“ не имеет своей папки формата „Постановление FIB №X“».
+#: Причина — средняя часть номера была зашита одним словом IAD: номер FIB
+#: (префикс профиля «FIB-ID») не распознавался, `is_iad_number` давал False и
+#: `doc_folder` оставлял папку плоской, а `department_of_number` падал в LSCSD
+#: (проверено на выгрузке: «FIB-ID-1» лежал в корне выдачи). Теперь средняя
+#: часть берётся из префиксов профилей ведомств: новое ведомство со своим
+#: префиксом получает ведомственную обёртку без правки регулярки.
+def _iad_infixes() -> tuple:
+    """Средние части номеров постановлений — из префиксов профилей ведомств.
+
+    «LSCSD-IAD» → «IAD», «FIB-ID» → «ID». Порядок — как в `DEPARTMENTS`,
+    «IAD» остаётся в наборе даже без профиля (старые номера «IAD-7»).
+    """
+    found = []
+    for profile in DEPARTMENTS:
+        prefix = str(getattr(profile, "prefix", "") or "").upper().strip()
+        key = str(getattr(profile, "key", "") or "").upper().strip()
+        if not prefix or not key or not prefix.startswith(key):
+            continue
+        infix = prefix[len(key):].strip().strip("-").strip()
+        if infix and infix not in found:
+            found.append(infix)
+    if "IAD" not in found:
+        found.append("IAD")
+    return tuple(found)
+
+
+_IAD_INFIXES = _iad_infixes()
+_IAD_NUMBER = re.compile(
+    r"^(?:([A-Z]{2,6})[-\s]*)?(?:" + "|".join(_IAD_INFIXES)
+    + r")[-\s]*(\d{1,4})$", re.IGNORECASE)
 
 
 def is_iad_number(number) -> bool:

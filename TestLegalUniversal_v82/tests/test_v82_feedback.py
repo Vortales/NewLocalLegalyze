@@ -28,6 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = ROOT.parent
 
 import config  # noqa: E402
+import doc_render as render  # noqa: E402
+import postanovlenie_data as gdata  # noqa: E402
 import trial_gate  # noqa: E402
 
 
@@ -201,6 +203,156 @@ class TrialStartupTests(unittest.TestCase):
         # переспрашивается (решение `startup_only`).
         self.assertEqual(source.count("if not _trial_gate_or_exit():"), 1)
         self.assertEqual(source.count("trial_gate.check()"), 1)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 2: «FIB-ID-1» внутри «Постановление FIB №1» (`fib_wrapper`)
+# --------------------------------------------------------------------------- #
+
+class FibWrapperTests(unittest.TestCase):
+    """Обёртка выдачи — по префиксу профиля ведомства, а не по слову IAD."""
+
+    def test_fib_number_is_recognised(self):
+        self.assertTrue(gdata.is_iad_number("FIB-ID-1"))
+        self.assertEqual(gdata.iad_folder_number("FIB-ID-1"), "1")
+        self.assertEqual(gdata.department_of_number("FIB-ID-1"), "FIB")
+        self.assertEqual(gdata.folder_department("FIB-ID-1", "LSCSD"), "FIB")
+
+    def test_wrapper_name_is_departmental(self):
+        self.assertEqual(gdata.iad_folder_name("FIB-ID-1"),
+                         "Постановление FIB №1")
+        self.assertEqual(gdata.iad_folder_name("FIB-ID-12", "FIB"),
+                         "Постановление FIB №12")
+        self.assertEqual(gdata.iad_folder_name("LSCSD-IAD-1"),
+                         "Постановление LSCSD №1")
+        self.assertEqual(gdata.iad_folder_name("LSPD-IAD-14"),
+                         "Постановление LSPD №14")
+
+    def test_document_folder_lies_inside_the_wrapper(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = gdata.doc_folder(tmp, "FIB-ID-1", department_key="FIB")
+            self.assertEqual(folder.parent.name, "Постановление FIB №1")
+            self.assertEqual(folder.name, "FIB-ID-1")
+
+    def test_infixes_are_taken_from_the_profiles(self):
+        self.assertEqual(gdata._IAD_INFIXES, ("IAD", "ID"))
+        source = _src("postanovlenie_data.py")
+        self.assertIn("def _iad_infixes()", source)
+        self.assertIn('"|".join(_IAD_INFIXES)', source)
+
+    def test_legacy_numbers_keep_their_meaning(self):
+        self.assertTrue(gdata.is_iad_number("IAD-7"))
+        self.assertEqual(gdata.department_of_number("IAD-7"), "LSCSD")
+        self.assertFalse(gdata.is_iad_number("AG-1"))
+        self.assertFalse(gdata.is_iad_number("0001-2"))
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 3: материал пользователя, единый размер и поворот печати
+#  (`material_replace`, `stamp_uniform_264`, `stamp_random_tilt`)
+# --------------------------------------------------------------------------- #
+
+class MaterialReplaceTests(unittest.TestCase):
+    """Файлы из папки «Материал» заменили прежние в `data/`."""
+
+    SIZES = {"gerb_id.png": (2048, 2048),
+             "stamp_id.png": (992, 1040),
+             "stamp_lscsd.png": (2048, 2048),
+             "stamp_lspd.png": (2109, 1987)}
+
+    def test_new_material_is_in_data(self):
+        from PIL import Image
+        for name, size in self.SIZES.items():
+            path = ROOT / "data" / name
+            self.assertTrue(path.is_file(), f"нет data/{name}")
+            self.assertEqual(Image.open(path).size, size, name)
+
+    def test_department_assets_find_the_new_files(self):
+        assets = render.DocAssets(ROOT).for_department("FIB")
+        self.assertTrue(str(assets.coat).endswith("gerb_id.png"))
+        self.assertTrue(str(assets.stamp).endswith("stamp_id.png"))
+        lspd = render.DocAssets(ROOT).for_department("LSPD")
+        self.assertTrue(str(lspd.stamp).endswith("stamp_lspd.png"))
+        lscsd = render.DocAssets(ROOT).for_department("LSCSD")
+        self.assertTrue(str(lscsd.stamp).endswith("stamp_lscsd.png"))
+
+
+class StampUniformTests(unittest.TestCase):
+    """Единый размер печати 264 px на обоих бланках постановлений."""
+
+    def test_size_is_ten_percent_above_v79(self):
+        self.assertEqual(render.IAD_STAMP_SIZE_V79, 240)
+        self.assertEqual(render.STAMP_SIZE_STEP, 1.10)
+        self.assertEqual(render.STAMP_UNIFORM_SIZE, 264)
+        self.assertEqual(render.GOV_STAMP_SIZE, 264)
+        self.assertEqual(render.IAD_STAMP_SIZE, 264)
+        self.assertEqual(render.MIN_IAD_STAMP_SIZE, 165)
+
+    def test_both_blanks_get_the_same_size(self):
+        self.assertEqual(render.stamp_geometry(1200, True)[0], 264)
+        self.assertEqual(render.stamp_geometry(1200, False)[0], 264)
+
+    def test_stamp_never_rises_above_the_text(self):
+        for text_bottom in (0, 800, 1500, 1900, 2000):
+            for government in (True, False):
+                size, top, center_x = render.stamp_geometry(text_bottom,
+                                                            government)
+                self.assertGreaterEqual(size, render.MIN_IAD_STAMP_SIZE)
+                self.assertLessEqual(size, render.STAMP_UNIFORM_SIZE)
+                self.assertGreaterEqual(top, text_bottom + 8)
+                self.assertGreater(center_x, render.MARGIN_X)
+
+    def test_dossier_pages_are_untouched(self):
+        # Страницы «Дела» не трогаем: у «Дела» своя печать в HTML.
+        source = _src("dossier.py")
+        self.assertIn(".sign .stamp { width: 132px", source)
+        self.assertNotIn("stamp_tilt", source)
+
+
+class StampTiltTests(unittest.TestCase):
+    """Поворот печати на несколько градусов при каждой печати документа."""
+
+    def test_angle_is_small_and_varies(self):
+        angles = [render.stamp_tilt() for _ in range(24)]
+        for angle in angles:
+            self.assertLessEqual(abs(angle), render.STAMP_TILT_MAX)
+        self.assertGreater(len(set(angles)), 1)
+        self.assertEqual(render.STAMP_TILT_MAX, 4.0)
+
+    def test_tilt_goes_to_the_stamp_only(self):
+        source = _src("doc_render.py")
+        footer = _func(source, "_draw_footer")
+        self.assertIn("tilt=stamp_tilt()", footer)
+        paste = _func(source, "_paste_logo")
+        self.assertIn("tilt: float | None = None", paste)
+        self.assertIn("rotate(float(tilt), resample=Image.BICUBIC, expand=True)",
+                      paste)
+        for line in source.splitlines():
+            if "assets.coat, 260" in line:
+                self.assertNotIn("tilt", line)
+
+    def test_tilted_stamp_keeps_its_place_on_the_page(self):
+        import tempfile
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "stamp.png"
+            # Печать как настоящая: белый фон (его `load_asset` делает
+            # прозрачным по цвету углов) и красное кольцо внутри.
+            picture = Image.new("RGBA", (200, 200), (255, 255, 255, 255))
+            ImageDraw.Draw(picture).ellipse((20, 20, 180, 180),
+                                            outline=(200, 30, 30, 255), width=12)
+            picture.save(path)
+            flat = Image.new("RGBA", (render.PAGE_W, render.PAGE_H),
+                             (255, 255, 255, 255))
+            tilted = Image.new("RGBA", (render.PAGE_W, render.PAGE_H),
+                               (255, 255, 255, 255))
+            bottom_flat = render._paste_logo(flat, path, 100, 400, 1000)
+            bottom_tilt = render._paste_logo(tilted, path, 100, 400, 1000,
+                                             tilt=4.0)
+            self.assertEqual(bottom_flat, 1100)
+            self.assertEqual(bottom_tilt, bottom_flat)
+            self.assertNotEqual(flat.tobytes(), tilted.tobytes())
 
 
 if __name__ == "__main__":
