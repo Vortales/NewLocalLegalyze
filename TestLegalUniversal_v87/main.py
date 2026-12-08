@@ -9004,6 +9004,32 @@ class MainWindow(QMainWindow):
             # постановления не касаются — автозапрос по ним не нужен.
             if case is None or not kind or kind in ("__reorder__", "__adapt__"):
                 return False
+            # v87 (пункт 2 «Обратная связь.docx», решение `yes_missing`):
+            # ПЕРЕД первым постановлением поднимается раунд «Этап
+            # 1-Уточнение» — ИИ спрашивает у прокурора недостающие сведения
+            # (дату обращения, заявителя). Автозапрос документа ждёт ответа
+            # прокурора: иначе в одном постановлении печаталось «рассмотрев
+            # обращение … от не указана», а в следующем — «от 06.12.2026».
+            gov_mode = str(getattr(self, "_gov_mode", "") or "")
+            if str(kind) == "1":
+                try:
+                    intake_gate = pcases.intake_clarify_due(case, gov_mode)
+                    missing = (pcases.missing_requisites(case, gov_mode)
+                               if intake_gate else [])
+                except Exception:
+                    diag.exception("gov.intake_clarify.gate")
+                    intake_gate, missing = False, []
+                if intake_gate:
+                    diag.event("gov.intake_clarify.gate",
+                               case=str(case.number or ""), mode=gov_mode,
+                               missing=len(missing))
+                    self._set_status(
+                        "Этап 1-Уточнение: сначала ответьте на вопросы о "
+                        "недостающих сведениях (" + "; ".join(missing) + ") — "
+                        "заявка первого постановления уйдёт сразу после "
+                        "ответа, и эти сведения повторятся во всех документах "
+                        "дела одинаково.", THEME["accent"])
+                    return False
             due = case.auto_document_due(kind)
             if not due:
                 # v82 (`decree_flow`): в надзорном режиме ответа узла ещё нет —
@@ -9644,7 +9670,14 @@ class MainWindow(QMainWindow):
         if number in asked:
             return False
         try:
-            if not case.dossier_links_due():
+            # v87 (пункт 1, решение `per_page`): окно «Дело-Уточнение»
+            # открывается и тогда, когда прямые адреса уже есть, но ответа ПО
+            # СТРАНИЦАМ постановлений нет — без него раздел «VI. МАТЕРИАЛЫ
+            # ДЕЛА» не разложить по страницам. Если прокурор уже расписал
+            # каждую страницу .png (или ответил «ссылок нет»), окно не
+            # открывается вовсе — «Дело» не блокируется.
+            if not case.dossier_links_due() \
+                    and not case.dossier_links_per_page_due():
                 return False
         except Exception:
             diag.exception("gov.dossier_links.due")
@@ -9783,8 +9816,11 @@ class MainWindow(QMainWindow):
                 folder, str(case.appeal_raw or ""), mode=self._gov_mode)
             # v80 (пункт 4.1): в постановлении прокурора дело собирается по
             # описанию ситуации на этапе 1, а не по обращению на этапе 3.
+            # v87 (`gmodes_unbound_fix`): локальный импорт `gov_modes` убран —
+            # модуль импортирован на строке 104, а локальное имя делало
+            # `gmodes` локальным во всей функции (предупреждение PyCharm
+            # «Unresolved reference 'gmodes'»).
             try:
-                import gov_modes as gmodes
                 decree = gmodes.is_decree(window_mode)
                 stage_kind = (pcases.STAGE_MEASURE if decree
                               else pcases.STAGE_CLOSE)
@@ -9960,6 +9996,13 @@ class MainWindow(QMainWindow):
         # ссылка становится `<a href>` в HTML (v82: HTML — единственный вид
         # страницы дела).
         try:
+            per_page = dossier.apply_per_page_materials(fields, case)
+        except Exception:
+            diag.exception("gov.dossier.per_page")
+            per_page = 0
+        if per_page:
+            diag.event("gov.dossier.per_page", count=int(per_page))
+        try:
             restored = dossier.restore_material_links(fields, case)
         except Exception:
             diag.exception("gov.dossier.links_restore")
@@ -10119,8 +10162,8 @@ class MainWindow(QMainWindow):
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
                 folder, str(case.appeal_raw or ""), mode=self._gov_mode)
+            # v87 (`gmodes_unbound_fix`): локальный импорт убран — см. выше.
             try:
-                import gov_modes as gmodes
                 decree = gmodes.is_decree(window_mode)
                 stage_kind = (pcases.STAGE_MEASURE if decree
                               else pcases.STAGE_CLOSE)

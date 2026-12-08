@@ -145,20 +145,20 @@ class FrozenReleaseMarksTests(unittest.TestCase):
         self.assertIn("TestLegalUniversal_v84", build)
         self.assertIn("(v84)", build)
 
-    def test_current_folder_carries_the_v85_marks(self):
-        self.assertEqual(config.CURRENT_VERSION, "2.42.0")
+    def test_current_folder_carries_the_v87_marks(self):
+        self.assertEqual(config.CURRENT_VERSION, "2.43.0")
         self.assertEqual(config.RELEASE_DATE, "2026-12-08")
         self.assertEqual(config.TRIAL_DAYS, 30)
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("(v86)", build)
-        self.assertNotIn("(v84)", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("(v87)", build)
+        self.assertNotIn("(v85)", build)
 
     def test_v84_documents_survive_in_the_current_folder(self):
         self.assertTrue((ROOT / "ИСПРАВЛЕНИЯ_v84.md").is_file())
@@ -173,12 +173,12 @@ class FrozenReleaseMarksTests(unittest.TestCase):
         self.assertLess(readme.index("**v85**"), readme.index("**v84**"))
 
     def test_the_release_archive_carries_the_v84_documents(self):
-        archive = REPO / "Ответ" / "TestLegalUniversal_v86_полная_версия.tar.gz"
+        archive = REPO / "Ответ" / "TestLegalUniversal_v87_полная_версия.tar.gz"
         if not archive.is_file():
             self.skipTest("архив выпуска ещё не собран")
         with tarfile.open(archive) as pack:
             names = pack.getnames()
-        prefix = "TestLegalUniversal_v86/"
+        prefix = "TestLegalUniversal_v87/"
         for required in ("ИСПРАВЛЕНИЯ_v84.md", "tests/test_v84_feedback.py"):
             self.assertIn(prefix + required, names)
         self.assertFalse(any("data/law_base" in name for name in names))
@@ -655,8 +655,8 @@ class ClarifyFileNumberingTests(unittest.TestCase):
     def test_the_form_uses_the_mode_numbering(self):
         body = _method(UI, DIALOG, "_send_clarify_request")
         self.assertIn("ogp_stages.shown_clarify_label(", body)
-        self.assertIn("cases.clarify_request_name(\n"
-                      "                kind, rounds, self.mode)", body)
+        self.assertIn("request_name = cases.clarify_request_name(\n"
+                      "                    kind, rounds, self.mode)", body)
         note = _method(UI, DIALOG, "_clarify_answer_file_note")
         self.assertIn("ogp_stages.shown_clarify_label(self.case, label)", note)
 
@@ -803,10 +803,15 @@ class NominativeFolderNamesTests(unittest.TestCase):
 
     def test_the_file_stem_keeps_the_agreed_form(self):
         # v83 (`file_stem_mode`): метка подэтапа живёт в имени ПАПКИ, а имя
-        # файла остаётся согласованным — «0001-4 — Этап 1.3 — стр. 1.png».
+        # файла остаётся согласованным — «0001-3 — Этап 1.3 — стр. 1.png».
+        # v87 (`first_doc_index_one`): в надзорном режиме узел «1» (проверка
+        # ситуации) постановления не печатает, поэтому третье постановление
+        # цепочки — «0001-3», а не «0001-4» (прежний номер резервировался за
+        # несуществующим «принятием»). Согласованность имени файла с меткой
+        # папки — прежняя.
         case = _decree_case()
-        stem = gcase.node_stem(case, "2.3", "0001-4", "О вызове на допрос")
-        self.assertEqual(stem, "0001-4 — Этап 1.3")
+        stem = gcase.node_stem(case, "2.3", "0001-3", "О вызове на допрос")
+        self.assertEqual(stem, "0001-3 — Этап 1.3")
         folder = gcase.node_folder(self.root, case, "2.3",
                                    "О вызове на допрос")
         self.assertEqual(folder.name, "Этап 1.3 — допрос")

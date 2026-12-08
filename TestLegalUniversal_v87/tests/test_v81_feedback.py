@@ -438,8 +438,8 @@ class ReleaseV81Tests(unittest.TestCase):
                / "TestLegalUniversal_v81_полная_версия.tar.gz")
 
     def test_version_is_bumped(self):
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src("config.py"))
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src("config.py"))
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
 
     def test_archive_exists_and_carries_the_release(self):
         self.assertTrue(self.ARCHIVE.is_file(),

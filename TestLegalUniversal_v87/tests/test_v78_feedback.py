@@ -1055,15 +1055,15 @@ class ReleaseV78Tests(unittest.TestCase):
 
     def test_version_is_bumped(self):
         # v80: отметки ТЕКУЩЕЙ папки подняты; артефакты v78 ниже — заморожены.
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src(CONFIG))
-        self.assertIn("universal-embedded-v86", _src(DIAG))
-        self.assertIn('release="universal-embedded-v86"', _src(BROWSER))
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src(CONFIG))
+        self.assertIn("universal-embedded-v87", _src(DIAG))
+        self.assertIn('release="universal-embedded-v87"', _src(BROWSER))
         script = _src(BUILD_PS1)
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
         build = _src(BUILD_NOTE)
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
 
     def test_readme_documents_v78_first(self):
         readme = _src(README)

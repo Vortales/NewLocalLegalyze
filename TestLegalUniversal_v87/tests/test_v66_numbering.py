@@ -718,7 +718,7 @@ class RenderNumberTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
-    """Отметки выпуска в ЭТОЙ папке: 2.36.0 / `universal-embedded-v86`.
+    """Отметки выпуска в ЭТОЙ папке: 2.36.0 / `universal-embedded-v87`.
 
     Метки версии всегда описывают текущую папку выпуска, поэтому в v69 они
     обновлены (v66 = 2.22.0 / промт 1.37 — эти проверки остались в
@@ -727,7 +727,7 @@ class VersionTests(unittest.TestCase):
     """
 
     def test_version_is_bumped(self):
-        # v80: папка несёт выпуск 2.36.0 (`universal-embedded-v86`) — здесь
+        # v80: папка несёт выпуск 2.36.0 (`universal-embedded-v87`) — здесь
         # держим номер ТЕКУЩЕГО выпуска. Исторические отметки прежних выпусков
         # остались в их тестах и документах: 2.33.0 — `test_v77_feedback.py` и
         # `ИСПРАВЛЕНИЯ_v77.md`, 2.32.0 — `test_v76_feedback.py`, 2.31.0 —
@@ -737,9 +737,9 @@ class VersionTests(unittest.TestCase):
         # `2.38.0` её не задевает — номер поднят здесь вручную.
         # v85: версия выпуска поднята до 2.42.0 (пин v66 следит за samym
         # фактом подъёма, а не за конкретным номером выпуска v84).
-        self.assertRegex(_src("config.py"), r'CURRENT_VERSION = "2\.42\.0"')
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertRegex(_src("config.py"), r'CURRENT_VERSION = "2\.43\.0"')
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
 
     def test_readme_documents_v66(self):
@@ -752,8 +752,8 @@ class VersionTests(unittest.TestCase):
 
     def test_build_note_documents_the_release(self):
         text = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", text)
-        self.assertIn("TestLegalUniversal_v86", text)
+        self.assertIn("2.43.0.0", text)
+        self.assertIn("TestLegalUniversal_v87", text)
 
     def test_changelog_exists(self):
         changelog = ROOT / "ИСПРАВЛЕНИЯ_v66.md"

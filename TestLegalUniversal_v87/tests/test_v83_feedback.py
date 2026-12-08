@@ -97,29 +97,29 @@ def _prompt(name: str) -> str:
 # --------------------------------------------------------------------------- #
 
 class ReleaseMarksTests(unittest.TestCase):
-    """2.42.0 / 08.12.2026 / `universal-embedded-v86` — во всех пяти местах."""
+    """2.42.0 / 08.12.2026 / `universal-embedded-v87` — во всех пяти местах."""
 
     def test_version_and_dates_in_config(self):
-        self.assertEqual(config.CURRENT_VERSION, "2.42.0")
+        self.assertEqual(config.CURRENT_VERSION, "2.43.0")
         self.assertEqual(config.RELEASE_DATE, "2026-12-08")
         self.assertEqual(config.TRIAL_DAYS, 30)
 
     def test_release_revision(self):
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
         self.assertNotIn("universal-embedded-v82", _src("diagnostics.py"))
         self.assertNotIn("universal-embedded-v82", _src("native_browser.py"))
 
     def test_build_scripts(self):
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
         # отметка выпуска в тексте сборочной записки поднимается с папкой (v85)
-        self.assertIn("(v86)", build)
+        self.assertIn("(v87)", build)
 
     def test_previous_release_stays_frozen(self):
         old = REPO / "TestLegalUniversal_v82" / "config.py"
@@ -149,7 +149,7 @@ class ReleaseMarksTests(unittest.TestCase):
         text = _src("README.md")
         # Счётчик поднят пунктом 5 «Дополнение.txt»: 2444 → 2489 (+45 пинов).
         self.assertIn("Ran 2489", text)
-        self.assertIn("TestLegalUniversal_v86_полная_версия.tar.gz", text)
+        self.assertIn("TestLegalUniversal_v87_полная_версия.tar.gz", text)
         self.assertIn("АНАЛИЗ_IB.md", text)
         self.assertIn("ИСПРАВЛЕНИЯ_v83.md", text)
         self.assertIn("ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md", text)
@@ -159,12 +159,12 @@ class ReleaseMarksTests(unittest.TestCase):
         # «Ответ», прежний архив удаляется. С v85 правило дополнено
         # (`docs_plus_promt`): рядом лежит Общий архив материала.
         archive = REPO / "Ответ" / \
-            "TestLegalUniversal_v86_полная_версия.tar.gz"
+            "TestLegalUniversal_v87_полная_версия.tar.gz"
         if not archive.is_file():
             self.skipTest("архив выпуска ещё не собран")
         with tarfile.open(archive) as pack:
             names = pack.getnames()
-        prefix = "TestLegalUniversal_v86/"
+        prefix = "TestLegalUniversal_v87/"
         self.assertTrue(any(name.startswith(prefix) for name in names))
         self.assertFalse(any("data/law_base" in name for name in names))
         for required in ("АНАЛИЗ_IB.md", "ИСПРАВЛЕНИЯ_v83.md",
@@ -204,7 +204,7 @@ class TrialTermTests(unittest.TestCase):
                                  self.RELEASE, config.TRIAL_DAYS)
         title, body = trial_gate.block_text(got)
         self.assertEqual(title, "Срок тестовой версии истёк")
-        self.assertIn("2.42.0", body)
+        self.assertIn("2.43.0", body)
         self.assertIn("07.01.2027", body)
 
 
@@ -984,9 +984,10 @@ class DecreeFlowTests(unittest.TestCase):
         case = _decree_case()
         _walk(case, 4)
         case.set_dossier(png="C:/x/Дело-1.png", html="C:/x/Дело-1.html")
-        self.assertEqual(stages.node_caption(case), "Закрыть постановление")
+        # v87 (`plain_close`): надпись закрытия — «Закрыть» одним словом.
+        self.assertEqual(stages.node_caption(case), "Закрыть")
         self.assertEqual(stages.close_blocked(case), "")
-        self.assertEqual(stages.close_caption(case), "Закрыть постановление")
+        self.assertEqual(stages.close_caption(case), "Закрыть")
 
     def test_the_ai_may_skip_the_dossier(self):
         # v80 `ai_decides`: «ИТОГОВОЕ ДЕЛО: не нужно» закрывает сборку.
@@ -994,7 +995,8 @@ class DecreeFlowTests(unittest.TestCase):
         _walk(case, 4)
         case.set_dossier(need="no")
         self.assertTrue(stages.dossier_skipped(case))
-        self.assertEqual(stages.node_caption(case), "Закрыть постановление")
+        # v87 (`plain_close`): надпись закрытия — «Закрыть» одним словом.
+        self.assertEqual(stages.node_caption(case), "Закрыть")
         self.assertEqual(stages.close_blocked(case), "")
 
     def test_the_badge_speaks_the_mode(self):
@@ -1051,7 +1053,8 @@ class DecreeFlowTests(unittest.TestCase):
         case = _review_case()
         case.outcome = stages.STATE_ACCEPT
         self.assertEqual(stages.node_caption(case), "Этап 2.1")
-        self.assertEqual(stages.close_caption(case), "Закрыть обращение")
+        # v87 (`plain_close`): «Закрыть» — одним словом в обоих режимах.
+        self.assertEqual(stages.close_caption(case), "Закрыть")
 
 
 class DecreeCaseMemoryTests(unittest.TestCase):
@@ -1124,13 +1127,16 @@ class DecreeRequestWordingTests(unittest.TestCase):
 
     def test_the_first_lines_stay_verbatim(self):
         case = _decree_case()
+        # v87 (`supervision_preamble`, `request_name_mode_number`): надзорный
+        # режим — не обращение, поэтому в шапке заявки нет слов «по обращению»,
+        # а этап напечатан в нумерации окна («1.1», а не служебной «2.1»).
         self.assertEqual(
             gcase.node_document_request(case, "2.1", "Jonathan Raine")
             .splitlines()[0],
-            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 2.1) — ДОКУМЕНТ")
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ")
         self.assertTrue(gcase.clarify_request(case, "2.1").splitlines()[0]
-                        .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ "
-                                    "(этап 2.1"))
+                        .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ "
+                                    "ПРОКУРОРА (этап 1.1"))
         self.assertEqual(gcase.adaptive_request(case).splitlines()[0],
                          "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный "
                          "вариант)")
@@ -1263,8 +1269,9 @@ class DecreeUiWordingTests(unittest.TestCase):
 
     def test_the_close_button_speaks_the_mode(self):
         source = _src("ogp_stages.py")
-        self.assertIn('CLOSE_CAPTION = "Закрыть обращение"', source)
-        self.assertIn('CLOSE_CAPTION_DECREE = "Закрыть постановление"', source)
+        # v87 (`plain_close`): обе надписи — «Закрыть» одним словом.
+        self.assertIn('CLOSE_CAPTION = "Закрыть"', source)
+        self.assertIn('CLOSE_CAPTION_DECREE = "Закрыть"', source)
         body = _method(UI, DIALOG, "_close_case_requested")
         self.assertIn("ogp_stages.close_caption(self.case)", body)
         self.assertIn("в папке постановления прокурора", body)

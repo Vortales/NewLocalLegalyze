@@ -294,7 +294,8 @@ class V64FormButtonSendsTests(unittest.TestCase):
         # (единственный запрос к ИИ), и ручной повтор «Сформировать».
         self.assertIn("request_path = folder / request_name", self.block)
         self.assertIn('request_name="Заявка (Сформировать).txt"', self.block)
-        self.assertIn('request_name=f"Заявка (Этап {kind}).txt"', self.ui)
+        # v87 (`request_name_mode_number`): номер — в нумерации окна.
+        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', self.ui)
         self.assertIn("ai_request.write_appeal_file", self.block)
         self.assertIn("ai_request.document_message", self.block)
         self.assertIn('folder / "Заявка-поля.json"', self.block)

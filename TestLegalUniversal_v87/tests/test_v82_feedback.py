@@ -80,7 +80,7 @@ class TrialConfigTests(unittest.TestCase):
     def test_release_date_moves_with_the_version(self):
         # Дата выпуска поднимается каждым выпуском вместе с версией.
         text = _src("config.py")
-        at_version = text.find('CURRENT_VERSION = "2.42.0"')
+        at_version = text.find('CURRENT_VERSION = "2.43.0"')
         at_release = text.find('RELEASE_DATE = "2026-12-08"')
         self.assertGreater(at_version, 0)
         self.assertGreater(at_release, at_version)

@@ -649,7 +649,11 @@ class FormSourceTests(unittest.TestCase):
                         self.ui.index("def _save_node_document")]
         self.assertIn("_send_node_document", block)
         self.assertNotIn("print_node_document", block)
-        self.assertIn('request_name=f"Заявка (Этап {kind}).txt"', block)
+        # v87 (`request_name_mode_number`): номер этапа в имени файла заявки —
+        # в нумерации окна (`gov_modes.node_display`), поэтому в папке «Этап 1.1
+        # — возбуждение УД» лежит «Заявка (Этап 1.1).txt», а не «(Этап 2.1)».
+        self.assertIn("shown = modes.node_display(self.mode, kind)", block)
+        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', block)
 
     def test_requisites_use_grid(self):
         block = self.ui[self.ui.index("def _build_requisites"):

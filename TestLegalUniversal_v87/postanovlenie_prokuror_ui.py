@@ -2301,10 +2301,22 @@ class PostanovlenieProkuroraDialog(QDialog):
             folder = cases.node_folder(
                 self._documents_root(), self.case, kind,
                 doc_type=doc.get("doc_type"), doc_number=doc.get("doc_number"))
-            request_text = cases.clarify_request(
-                self.case, kind, self._prosecutor_name())
-            request_path = folder / cases.clarify_request_name(
-                kind, rounds, self.mode)
+            # v87 (пункт 2, решение `yes_missing`): раунд ПЕРЕД первым
+            # постановлением — «Этап 1-Уточнение»: своя заявка (ИИ спрашивает
+            # только недостающие сведения) и своё имя файла.
+            intake_round = (str(kind) == "1"
+                            and cases.intake_clarify_due(self.case, self.mode))
+            if intake_round:
+                request_text = cases.intake_clarify_request(
+                    self.case, self.mode, self._prosecutor_name())
+                request_name = cases.intake_clarify_request_name(
+                    self.case, self.mode)
+            else:
+                request_text = cases.clarify_request(
+                    self.case, kind, self._prosecutor_name())
+                request_name = cases.clarify_request_name(
+                    kind, rounds, self.mode)
+            request_path = folder / request_name
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
                 folder, str(self.case.appeal_raw or ""), mode=self.mode)
@@ -2327,7 +2339,10 @@ class PostanovlenieProkuroraDialog(QDialog):
                 document_kind="gov",
                 mode=self.mode,
                 node_kind=kind,
-                title=f"Этап {label} (уточнение) · {self._case_ref()}")
+                title=(
+                    f"{cases.intake_clarify_label(self.case, self.mode)} · "
+                    f"{self._case_ref()}" if intake_round else
+                    f"Этап {label} (уточнение) · {self._case_ref()}"))
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception as exc:
             diag.exception("ui.gov.clarify.pending")
@@ -2647,9 +2662,28 @@ class PostanovlenieProkuroraDialog(QDialog):
         layout.addWidget(note)
 
         field_note = self._label(
-            "Прямые ссылки на материалы — по одной на строку:", "Caption")
+            "Дайте ПРЯМЫЕ ссылки на постановления: у каждой строки — её "
+            "адрес, полностью, начиная с «https://». Строки — это страницы "
+            ".png ваших постановлений: программа сама сложит их в документы и "
+            "напечатает в разделе «VI. МАТЕРИАЛЫ ДЕЛА» гиперссылками, а "
+            "многостраничное постановление — ещё и подпунктами «… – 1 "
+            "страница», «… – 2 страница».", "Caption")
         field_note.setWordWrap(True)
         layout.addWidget(field_note)
+
+        # v87 (пункт 1, решение `per_page`): список ПО СТРАНИЦАМ .png — у
+        # каждой строки своё поле адреса, поэтому ответ прокурора сразу
+        # привязан к странице постановления.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        holder = QWidget()
+        self._dossier_links_rows_layout = QVBoxLayout(holder)
+        self._dossier_links_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._dossier_links_rows_layout.setSpacing(6)
+        self._dossier_links_rows_layout.addStretch()
+        scroll.setWidget(holder)
+        layout.addWidget(scroll, 1)
 
         # v73/v75 (пины `setWordWrap`): перенос текста делает только QLabel,
         # поэтому у поля ввода перенос не вызывается — оно и так многострочное.
@@ -2657,8 +2691,9 @@ class PostanovlenieProkuroraDialog(QDialog):
         links_edit.setPlaceholderText(
             "Видеозапись задержания: https://youtu.be/…\n"
             "Скриншот рапорта: https://skrinshoter.ru/…")
+        links_edit.hide()
         self._dossier_links_edit = links_edit
-        layout.addWidget(links_edit, 1)
+        layout.addWidget(links_edit)
 
         self.dossier_links_status = self._label("", "Caption")
         self.dossier_links_status.setWordWrap(True)
@@ -2699,6 +2734,82 @@ class PostanovlenieProkuroraDialog(QDialog):
         window.resize(width, height)
         window.move(left, top)
 
+    def _dossier_links_pages(self) -> list:
+        """Страницы .png постановлений дела — строки окна (v87, п.1).
+
+        Список даёт `gov_case.png_page_rows`: каждая строка — одна страница
+        постановления (`file` — имя страницы в папке, `title` — название
+        постановления целиком, `label` — строка ответа «… — 1 страница»).
+        Страницы итогового дела (DJA-…) в список не попадают: раунд спрашивает
+        адреса постановлений, из которых дело состоит.
+        """
+        try:
+            return cases.png_page_rows(
+                self._documents_root(), self.case,
+                str(getattr(self.case, "doc_base", "") or ""))
+        except Exception:
+            diag.exception("ui.gov.dossier_links.pages")
+            return []
+
+    def _rebuild_dossier_links_rows(self, answers: dict) -> None:
+        """Строит список страниц .png с полем адреса у каждой строки."""
+        layout = getattr(self, "_dossier_links_rows_layout", None)
+        if layout is None:
+            return
+        while layout.count() > 1:
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._dossier_links_inputs = []
+        pages = self._dossier_links_pages()
+        for page in pages:
+            label = str(page.get("label") or page.get("file") or "").strip()
+            file_name = str(page.get("file") or "").strip()
+            caption_text = label
+            if file_name and file_name != label:
+                caption_text = f"{label}\nфайл: {file_name}"
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            caption = self._label(caption_text, "Caption")
+            caption.setWordWrap(True)
+            row.addWidget(caption, 1)
+            field = QLineEdit()
+            field.setPlaceholderText("https://…")
+            field.setToolTip(
+                "Прямая ссылка на эту страницу постановления: полный адрес, "
+                "начиная с «https://»")
+            field.setText(str((answers or {}).get(label, "") or ""))
+            row.addWidget(field, 1)
+            layout.insertLayout(layout.count() - 1, row)
+            self._dossier_links_inputs.append((label, field))
+        if not pages:
+            note = self._label(
+                "Страниц .png в папке документов пока нет: впишите материалы и "
+                "их адреса строками «Название: https://…».", "Caption")
+            note.setWordWrap(True)
+            layout.insertWidget(layout.count() - 1, note)
+            edit = getattr(self, "_dossier_links_edit", None)
+            if edit is not None:
+                edit.show()
+
+    def _dossier_links_rows_text(self) -> str:
+        """Текст ответа окна: по строке на страницу .png (v87, п.1)."""
+        rows: list = []
+        for label, field in (getattr(self, "_dossier_links_inputs", None)
+                             or []):
+            url = str(field.text() or "").strip()
+            rows.append(f"{label}: {url}" if url else label)
+        if rows:
+            # Строки страниц .png уже несут сохранённые адреса: свободное поле
+            # (оно скрыто, пока страницы есть) не добавляется, чтобы ответ не
+            # задваивался.
+            return "\n".join(rows)
+        edit = getattr(self, "_dossier_links_edit", None)
+        if edit is None:
+            return ""
+        return str(edit.toPlainText() or "").strip()
+
     def _refresh_dossier_links_window(self) -> None:
         """Показывает ответ, если он уже дан (строки дословно, как записаны)."""
         edit = getattr(self, "_dossier_links_edit", None)
@@ -2708,6 +2819,14 @@ class PostanovlenieProkuroraDialog(QDialog):
         lines = [str(line) for line in (row.get("lines") or [])
                  if str(line or "").strip()]
         edit.setPlainText("\n".join(lines))
+        # v87: ответ раскладывается по строкам окна — каждая страница .png
+        # получает свой адрес обратно, чтобы прокурор видел, что записано.
+        answers: dict = {}
+        for line in lines:
+            name, url = cases.parse_page_answer_row(line)
+            if name and url:
+                answers[name] = url
+        self._rebuild_dossier_links_rows(answers)
         if hasattr(self, "dossier_links_head"):
             self.dossier_links_head.setText(
                 "Уточнение дела · "
@@ -2724,10 +2843,14 @@ class PostanovlenieProkuroraDialog(QDialog):
             elif self.case.dossier_links_due():
                 text = ("Прямых ссылок в памяти дела и в ответах уточнений "
                         "нет: заявка итогового «Дела» уйдёт после ответа.")
+            elif self.case.dossier_links_per_page_due():
+                text = ("Адреса в деле есть, но не расписаны по страницам "
+                        "постановлений: заполните строки — раздел «VI. "
+                        "МАТЕРИАЛЫ ДЕЛА» напечатается по страницам.")
             else:
-                text = ("Ссылки в заявке не нужны: они уже есть в памяти дела "
-                        "или в ответах уточнений — впишите сюда только то, "
-                        "чего не хватает.")
+                text = ("Страницы постановлений расписаны: раздел «VI. "
+                        "МАТЕРИАЛЫ ДЕЛА» напечатается гиперссылками по "
+                        "страницам. Дополните строки, если чего-то не хватает.")
             self.dossier_links_status.setText(text)
 
     def _dossier_links_finish(self, lines: list, links: list,
@@ -2760,13 +2883,12 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def _dossier_links_submit(self) -> None:
         """«Сохранить ссылки»: ответ раунда — в дело и в заявку «Дела»."""
-        edit = getattr(self, "_dossier_links_edit", None)
-        text = edit.toPlainText() if edit is not None else ""
+        text = self._dossier_links_rows_text()
         lines, links = cases.parse_dossier_links(text)
         if not links:
             QMessageBox.information(
                 self, "Уточнение дела",
-                "Прямых ссылок не найдено: каждая строка должна содержать "
+                "Прямых ссылок не найдено: у строки страницы .png должен быть "
                 "адрес, начинающийся с «https://» (или «http://»). Если "
                 "ссылок действительно нет — нажмите «Ссылок нет».")
             return
@@ -2777,8 +2899,7 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def _dossier_links_skip(self) -> None:
         """«Ссылок нет»: раунд закрыт без ссылок, заявка «Дела» идёт дальше."""
-        edit = getattr(self, "_dossier_links_edit", None)
-        text = edit.toPlainText() if edit is not None else ""
+        text = self._dossier_links_rows_text()
         lines, links = cases.parse_dossier_links(text)
         self._dossier_links_finish(
             lines, links, True,
@@ -4945,6 +5066,10 @@ class PostanovlenieProkuroraDialog(QDialog):
         from config import document_defaults
         defaults = document_defaults(self.cfg)
         doc = gdata.PostanovlenieProkurora()
+        # v87 (`supervision_preamble`): автозаполнение из шаблона персонажа
+        # создаёт новый документ — он тоже должен помнить режим окна, иначе
+        # надзорная вводная печаталась формулировкой режима «Обращение».
+        doc.gov_mode = str(getattr(self, "mode", "") or "")
         doc.author_name = defaults["author_name"]
         doc.author_rank = defaults["author_rank"] or "Прокурор"
         doc.author_id = defaults["author_id"]

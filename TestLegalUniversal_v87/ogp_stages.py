@@ -1342,6 +1342,11 @@ def clarify_ready(case, kind) -> bool:
     """
     if not adaptive_enabled(case):
         return False
+    # v87 (пункт 2 обратной связи, решение `yes_missing`): раунд «Этап
+    # 1-Уточнение» живёт ПЕРЕД первым постановлением — он доступен, пока
+    # документов дела нет, а недостающие сведения не закрыты ответом прокурора.
+    if str(kind or "").strip() == "1":
+        return _intake_clarify_due(case)
     parsed = parse_node(kind)
     if parsed["etap"] != ETAP_2 and parsed["etap"] != ETAP_3:
         return False
@@ -1386,6 +1391,28 @@ def clarify_blocked_pending(case, kind) -> bool:
     return False
 
 
+def _intake_clarify_due(case) -> bool:
+    """Раунд «Этап 1-Уточнение» сейчас нужен (v87, п.2, решение `yes_missing`).
+
+    Правила живёт в `gov_case` (там же память дела и разобранные сведения
+    обращения); импорт локальный — `gov_case` сам импортирует этот модуль.
+    """
+    try:
+        import gov_case as _cases
+        return bool(_cases.intake_clarify_due(case))
+    except Exception:
+        return False
+
+
+def _intake_clarify_label(case) -> str:
+    """Подпись раунда перед первым постановлением: «Этап 1-Уточнение»."""
+    try:
+        import gov_case as _cases
+        return _cases.intake_clarify_label(case)
+    except Exception:
+        return "Этап 1-Уточнение"
+
+
 def clarify_target(case) -> str:
     """Узел, которому сейчас доступен раунд уточнения: «2.N», «3» или ''.
 
@@ -1396,6 +1423,10 @@ def clarify_target(case) -> str:
     """
     if not adaptive_enabled(case):
         return ""
+    # v87 (`yes_missing`): сначала — раунд «Этап 1-Уточнение» (недостающие
+    # сведения перед первым постановлением), потом прежний ход цепочки.
+    if _intake_clarify_due(case):
+        return "1"
     # v82 (`decree_flow`): в режиме постановления прокурора решения о приёме
     # нет, поэтому слой уточнения живёт по цепочке, а не по `outcome`.
     if not modes.is_decree(getattr(case, "mode", "")):
@@ -1437,6 +1468,10 @@ def clarify_caption(case) -> str:
     kind = clarify_target(case)
     if not kind:
         return ""
+    if str(kind) == "1":
+        # v87 (`yes_missing`): «Этап 1-Уточнение» — раунд перед первым
+        # постановлением, поэтому подписи «1-2 (уточнение)» у него нет.
+        return _intake_clarify_label(case)
     return f"Этап {shown_clarify_label(case, clarify_label(case, kind))} " \
         "(уточнение)"
 

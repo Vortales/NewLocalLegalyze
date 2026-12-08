@@ -242,7 +242,12 @@ class DossierPageStyleTests(unittest.TestCase):
 
     def test_materials_anchor_and_footnotes(self):
         self.assertIn(">Постановление о принятии</a>", self.page)
-        self.assertIn("[1] https://forum.ls/t/2188", self.page)
+        # v87 (пункт 1 «Обратная связь.docx», решение `per_page`): часть
+        # «Адреса материалов по сноскам текста:» удалена полностью — адрес
+        # живёт в `href` строки материала, а список полных адресов в конце
+        # страницы дела больше не печатается.
+        self.assertNotIn("Адреса материалов по сноскам текста:", self.page)
+        self.assertNotIn('[1] https://forum.ls/t/2188', self.page)
 
 
 class DossierPartsAndClarifyTests(unittest.TestCase):
@@ -514,7 +519,7 @@ class ReleaseV80Tests(unittest.TestCase):
                "TestLegalUniversal_v80_полная_версия.tar.gz")
 
     def test_version_is_bumped(self):
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src("config.py"))
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src("config.py"))
 
     def test_archive_exists_and_carries_the_release(self):
         self.assertTrue(self.ARCHIVE.is_file(),

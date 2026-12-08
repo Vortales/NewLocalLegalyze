@@ -292,8 +292,9 @@ class V63CloseCaseTests(unittest.TestCase):
         # сохранено, дубль кнопок убран.
         src = _src("postanovlenie_prokuror_ui.py")
         self.assertNotIn('QPushButton("Закрыть обращение")', src)
-        self.assertIn('CLOSE_CAPTION = "Закрыть обращение"',
-                      _src("ogp_stages.py"))
+        # v87 (`plain_close`): из состояния «Дело» кнопка называется «Закрыть»
+        # одним словом — в обоих режимах и только после напечатанного дела.
+        self.assertIn('CLOSE_CAPTION = "Закрыть"', _src("ogp_stages.py"))
         # v83 (пункт 5 «Дополнение.txt», решение пользователя `decree_wording`):
         # прежнее правило «в теле `_run_main_action` стоит
         # `ogp_stages.CLOSE_CAPTION`» отменено — надпись закрытия теперь даёт

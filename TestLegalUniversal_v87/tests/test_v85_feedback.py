@@ -169,10 +169,10 @@ class FrozenReleaseMarksTests(unittest.TestCase):
         self.assertIn("**v85**", readme)
         self.assertIn("2.41.0", readme)
 
-    def test_current_folder_carries_the_v86_marks(self):
+    def test_current_folder_carries_the_v87_marks(self):
         # v86: отметки текущей папки подняты на новую версию.
-        self.assertEqual(config.CURRENT_VERSION, "2.42.0")
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
+        self.assertEqual(config.CURRENT_VERSION, "2.43.0")
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
         self.assertNotIn("universal-embedded-v85", _src("diagnostics.py"))
 
     def test_the_direction_round_is_gone_from_the_product(self):

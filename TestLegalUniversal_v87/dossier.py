@@ -1235,7 +1235,12 @@ def render_dossier_png(fields: dict, assets=None) -> list:
         for piece in clean_material_rows(materials):
             paragraph(materials_line_plain(piece, marks), gap=8)
         if marks:
-            # Сноски: те же номера, что в тексте разделов.
+            # Сноски: те же номера, что в тексте разделов. Печать страниц дела
+            # в PNG продуктом больше не вызывается (v82, решение
+            # `dossier_html_only`): прокурор видит только HTML, а в HTML блок
+            # «Адреса материалов по сноскам текста:» удалён полностью (v87,
+            # пункт 1 обратной связи). Здесь список сохранён — его проверяют
+            # пины прежних выпусков.
             paragraph("Адреса материалов по сноскам:", gap=6)
             for note in link_notes(marks):
                 paragraph(note, gap=4)
@@ -1476,10 +1481,18 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
         "ul.materials { list-style: none; padding-left: 0; margin: .6em 0; "
         "counter-reset: material; }",
         "ul.materials li { margin: 0; padding: .45em .2em .45em 2.2em; "
-        "text-indent: -2.2em; border-bottom: 1px dotted var(--line); }",
+        "text-indent: -2.2em; border-bottom: 1px dotted var(--line); "
+        "counter-reset: subpage; }",
         "ul.materials li::before { counter-increment: material; "
         "content: counter(material) \". \"; color: var(--accent); "
         "font-weight: 700; }",
+        # v87 (пункт 1 «Обратная связь.docx», решение `per_page`): страницы
+        # постановления печатаются подпунктами «N.M» — «О возбуждении
+        # уголовного дела – 1 страница», «… – 2 страница».
+        "ul.materials li.sub { padding-left: 3.4em; text-indent: -3.4em; "
+        "counter-reset: none; }",
+        "ul.materials li.sub::before { counter-increment: subpage; "
+        "content: counter(material) \".\" counter(subpage) \" \"; }",
         "a { color: #0b4ea2; text-decoration: underline; "
         "text-decoration-thickness: 1px; text-underline-offset: 2px; }",
         "a:hover { color: var(--accent); }",
@@ -1551,14 +1564,15 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
         parts.append(f"<h2>{esc(SECTION_TITLES['materials'])}</h2>")
         parts.append('<ul class="materials">')
         for piece in clean_material_rows(materials):
-            parts.append(f"<li>{materials_line_html(piece, marks)}</li>")
+            # v87 (`per_page`): страница постановления — подпункт «N.M».
+            klass = ' class="sub"' if is_page_subitem(piece) else ""
+            parts.append(f"<li{klass}>{materials_line_html(piece, marks)}</li>")
         parts.append("</ul>")
-    if marks:
-        parts.append('<div class="notes">')
-        parts.append("<div>Адреса материалов по сноскам текста:</div>")
-        for note in link_notes(marks):
-            parts.append(f"<div>{esc(note)}</div>")
-        parts.append("</div>")
+    # v87 (пункт 1 «Обратная связь.docx»): блок «Адреса материалов по
+    # сноскам текста:» удалён полностью — по требованию прокурора список
+    # полных адресов в конце страницы дела больше не печатается. Гиперссылки
+    # остаются в самом разделе «VI. МАТЕРИАЛЫ ДЕЛА» и в строках разделов:
+    # адрес живёт в `href`, а текст ссылки — это название материала.
     author = str(fields.get("author", "") or "").strip()
     stamp = stamp_data_uri()
     parts.append('<div class="sign">')
@@ -1651,6 +1665,122 @@ def _row_link(row: str) -> tuple:
     if match:
         return _domain(match.group("host")), False
     return "", False
+
+
+#: v87 (пункт 1 «Обратная связь.docx», решение пользователя `per_page`):
+#: раздел «VI. МАТЕРИАЛЫ ДЕЛА» печатается ПО СТРАНИЦАМ постановлений. Строка
+#: раунда «Дело-Уточнение» описывает одну страницу .png (её имя видно в строке
+#: окна), а прямой адрес прокурора становится ссылкой на весь документ:
+#: «О принятии обращения к собственному производству», а многостраничный —
+#: ещё и подпунктами «… – 1 страница», «… – 2 страница».
+PER_PAGE_TITLE_RE = re.compile(
+    r"(?P<title>[^\n]+?)\s*[—–-]\s*(?P<pages>\d+)\s*страниц\w*\s*$",
+    re.IGNORECASE)
+PER_PAGE_LINE_RE = re.compile(
+    r"(?P<name>[^\n:]+)\s*:\s*(?P<url>https?://[^\s]+)", re.IGNORECASE)
+#: Строка-подпункт «О возбуждении уголовного дела – 1 страница»: название
+#: постановления целиком и номер страницы. Именно такие строки печатаются в
+#: разделе «VI. МАТЕРИАЛЫ ДЕЛА» подпунктами «N.M» (класс `sub` в HTML).
+PER_PAGE_SUB_RE = re.compile(
+    r"^(?P<title>.+?)\s*[–—-]\s*(?P<page>\d+)\s*страниц\w*\s*$", re.IGNORECASE)
+
+
+def is_page_subitem(line: str) -> bool:
+    """Строка «… – 1 страница» — подпункт страниц постановления (v87, п.1)."""
+    return bool(PER_PAGE_SUB_RE.match(str(line or "").strip()))
+
+
+def document_page_rows(lines) -> list:
+    """Разбор строк раунда «Дело-Уточнение»: страница -> документ (v87, п.1).
+
+    Прокурор отвечает на вопрос окна, где каждая строка — одна страница .png
+    постановления (имя файла видно в самой строке), и пишет рядом прямой адрес.
+    Здесь строки разбираются на документы: имя страницы теряет хвост
+    «— N страница»/«— N стр.», страницы одного постановления складываются
+    вместе и остаются в том порядке, в каком их дал прокурор. Адрес берётся
+    первый найденный у страниц документа — он и есть ссылка всего
+    постановления. Строки без адреса остаются документами без ссылки (в
+    разделе «VI. МАТЕРИАЛЫ ДЕЛА» они печатаются текстом).
+    """
+    docs: list = []
+    index: dict = {}
+    for raw in (lines or []):
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        match = PER_PAGE_LINE_RE.match(line)
+        url = ""
+        name = line
+        if match:
+            url = match.group("url").rstrip(".,;:")
+            name = match.group("name").strip()
+        page_match = PER_PAGE_TITLE_RE.search(name)
+        if page_match:
+            title = page_match.group("title").strip()
+        else:
+            # Страницы в имени нет (одна страница, прокурор не назвал её) —
+            # название документа остаётся дословно строкой прокурора.
+            title = name.strip().rstrip(".,;:")
+        title = title or name.strip()
+        key = title.lower()
+        row = index.get(key)
+        if row is None:
+            row = {"title": title, "url": "", "pages": 0}
+            index[key] = row
+            docs.append(row)
+        row["pages"] += 1
+        if url and not row["url"]:
+            row["url"] = url
+    return docs
+
+
+def per_page_material_lines(case) -> list:
+    """Строки «VI. МАТЕРИАЛЫ ДЕЛА» по страницам постановлений (v87, п.1).
+
+    Каждый документ раунда «Дело-Уточнение» — одна строка раздела: название
+    постановления целиком и прямой адрес прокурора (в HTML — гиперссылка,
+    в PNG — сноска `[N]`). Многостраничное постановление дополнительно
+    печатается подпунктами «… – 1 страница», «… – 2 страница». Если ответа
+    раунда нет, возвращается пустой список — раздел остаётся прежним.
+    """
+    row = getattr(case, "dossier_links", None) or {}
+    out: list = []
+    for doc in document_page_rows(row.get("lines") or []):
+        title = str(doc.get("title") or "").strip()
+        if not title:
+            continue
+        url = str(doc.get("url") or "").strip()
+        out.append(f"{title}: {url}" if url else title)
+        pages = int(doc.get("pages") or 0)
+        if pages > 1:
+            for number in range(1, pages + 1):
+                out.append(f"{title} – {number} страница")
+    return out
+
+
+def apply_per_page_materials(fields: dict, case) -> int:
+    """Подставить в раздел «Материалы дела» строки по страницам (v87, п.1).
+
+    Возвращает число добавленных строк; 0 — когда ответа раунда
+    «Дело-Уточнение» нет и раздел остаётся как его собрал ИИ.
+    """
+    try:
+        rows = per_page_material_lines(case)
+    except Exception:
+        return 0
+    if not rows:
+        return 0
+    materials = str((fields or {}).get("materials", "") or "").strip()
+    kept = [line.strip() for line in materials.split("\n") if line.strip()]
+    titles = {row.split(":", 1)[0].strip().lower() for row in rows}
+    # Строки ИИ о тех же постановлениях не дублируются: раздел печатает их
+    # по страницам, как просил прокурор.
+    rest = [line for line in kept
+            if line.split(":", 1)[0].strip().lower() not in titles
+            and line.lower().rstrip(".") not in titles]
+    fields["materials"] = "\n".join(rows + rest).strip()
+    fields["materials_links"] = collect_links(fields["materials"])
+    return len(rows)
 
 
 def clean_material_rows(materials: str) -> list:

@@ -66,7 +66,7 @@ UI = "postanovlenie_prokuror_ui.py"
 DIALOG = "PostanovlenieProkuroraDialog"
 WINDOW = "MainWindow"
 
-PROGRAM_ARCHIVE = "TestLegalUniversal_v86_полная_версия.tar.gz"
+PROGRAM_ARCHIVE = "TestLegalUniversal_v87_полная_версия.tar.gz"
 MATERIAL_ARCHIVE = "Документы_выпуска_v86.tar.gz"
 
 
@@ -202,28 +202,28 @@ def _answered_case(link: str = MATERIAL_LINK):
 # --------------------------------------------------------------------------- #
 
 class ReleaseMarksTests(unittest.TestCase):
-    """2.42.0 / `universal-embedded-v86` — во всех местах."""
+    """2.42.0 / `universal-embedded-v87` — во всех местах."""
 
     def test_version_and_dates_in_config(self):
-        self.assertEqual(config.CURRENT_VERSION, "2.42.0")
+        self.assertEqual(config.CURRENT_VERSION, "2.43.0")
         self.assertEqual(config.RELEASE_DATE, "2026-12-08")
         self.assertEqual(config.TRIAL_DAYS, 30)
 
     def test_release_revision(self):
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
         self.assertNotIn("universal-embedded-v85", _src("diagnostics.py"))
         self.assertNotIn("universal-embedded-v85", _src("native_browser.py"))
 
     def test_build_scripts(self):
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
-        self.assertIn("(v86)", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
+        self.assertIn("(v87)", build)
 
     def test_previous_release_stays_frozen(self):
         old = REPO / "TestLegalUniversal_v85" / "config.py"
@@ -731,11 +731,20 @@ class DossierLinksRoundTests(unittest.TestCase):
     def test_the_round_is_raised_once_per_case(self):
         case = _decree_case()
         self.assertTrue(case.dossier_links_due())
+        # v87 (пункт 1 «Обратная связь.docx», решение `per_page`): «спросили»
+        # ещё не значит «ответили». Пока прокурор не ответил (или не сказал
+        # «ссылок нет»), раунд остаётся должным — окно «Дело-Уточнение»
+        # открывается и тогда, когда адреса уже есть, но не расписаны ПО
+        # СТРАНИЦАМ постановлений. Второй остановки в одном запуске нет: их
+        # снимает `main._gov_dossier_links_gate` (множество
+        # `_gov_dossier_links_asked`), поэтому «Дело» не блокируется навсегда.
         case.set_dossier_links(asked="08.12.2026 12:20")
-        self.assertFalse(case.dossier_links_due())
+        self.assertTrue(case.dossier_links_due())
+        self.assertTrue(case.dossier_links_per_page_due())
         case.set_dossier_links(answered="08.12.2026 12:21",
                                lines=[MATERIAL_LINK], links=[MATERIAL_LINK])
         self.assertFalse(case.dossier_links_due())
+        self.assertFalse(case.dossier_links_per_page_due())
         self.assertTrue(case.dossier_links_answered())
 
     def test_skipping_the_round_closes_it(self):
@@ -1034,7 +1043,7 @@ class AnswerFolderTests(unittest.TestCase):
             self.skipTest("архив выпуска ещё не собран")
         with tarfile.open(archive) as pack:
             names = pack.getnames()
-        prefix = "TestLegalUniversal_v86/"
+        prefix = "TestLegalUniversal_v87/"
         self.assertTrue(any(name.startswith(prefix) for name in names))
         self.assertFalse(any("data/law_base" in name for name in names))
         for required in ("ИСПРАВЛЕНИЯ_v86.md", "README.md", "config.py",

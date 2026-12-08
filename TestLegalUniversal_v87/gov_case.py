@@ -377,7 +377,8 @@ def node_stem(case: "GovCase", kind, doc_number: str = "",
     if case is not None and case.new_numbering():
         number = dl.normalize_base(case.doc_base)
         index = int((case.doc_index_table() or {}).get(str(kind)) or 0) or \
-            dl.canonical_index(kind, len(case.current_plan() or []))
+            dl.canonical_index(kind, len(case.current_plan() or []),
+                               case.case_mode() if case is not None else "")
         # v83 (`file_stem_mode`): имя постановления печатается в нумерации
         # режима — «0001-2 — Этап 1.1» в постановлении прокурора.
         return dl.file_stem(dl.document_number(number, index), kind,
@@ -687,13 +688,18 @@ class GovCase:
         # номер, иначе первое постановление цепочки печатается «0001-2»
         # (выгрузка 86: «0001-2 — Этап 1.1 — стр. 1.png», пользователь: «так
         # как принятие никакого нету, должен быть „-1“»). Номер занимает
-        # только узел, который реально печатает документ.
+        # только узел, который реально печатает документ: в надзорном режиме
+        # цепочка идёт с «0001-1» (`doc_layout.canonical_index`).
+        # Дело, которое уже начато, номеров НЕ теряет: зафиксированные в
+        # `doc_index` индексы прежней нумерации остаются (решение `freeze`) —
+        # напечатанные постановления не переименовываются.
         if modes.is_decree(getattr(self, "mode", "")) and key == "1":
             return ""
         index = int(self.doc_index.get(key) or 0)
         if not index:
             index = dl.node_index(self.doc_index, key,
-                                  plan_size=len(self.current_plan() or []))
+                                  plan_size=len(self.current_plan() or []),
+                                  mode=self.case_mode())
             self.doc_index[key] = int(index)
         return dl.document_number(base, index)
 
@@ -1383,7 +1389,7 @@ class GovCase:
         `any_url_context` — любой http/https адрес из ответов прокурора).
         """
         row = self.dossier_links or {}
-        if row.get("asked") or row.get("answered") or row.get("skipped"):
+        if row.get("answered") or row.get("skipped"):
             return False
         try:
             import dossier as dossier_links
@@ -1394,6 +1400,32 @@ class GovCase:
         except Exception:
             return False
         return True
+
+    def dossier_page_rows(self) -> list:
+        """Ответ раунда «Дело-Уточнение» по страницам постановлений (v87, п.1).
+
+        Каждая строка ответа — одна страница .png постановления и её прямой
+        адрес. Строки складываются в документы: название постановления
+        целиком, число страниц и первый адрес.
+        """
+        row = self.dossier_links or {}
+        try:
+            import dossier as _dossier
+            return _dossier.document_page_rows(row.get("lines") or [])
+        except Exception:
+            return []
+
+    def dossier_links_per_page_due(self) -> bool:
+        """Нужен ли раунд «Дело-Уточнение» ради раскладки ПО СТРАНИЦАМ (v87).
+
+        True, когда ответа по страницам постановлений ещё нет. Если прокурор
+        уже расписал каждую страницу .png рядом с прямым адресом (или ответил
+        «ссылок нет»), раунд больше не поднимается — «Дело» не блокируется.
+        """
+        row = self.dossier_links or {}
+        if row.get("answered") or row.get("skipped"):
+            return False
+        return not self.dossier_page_rows()
 
     def dossier_links_lines(self) -> list:
         """Строки ссылок, которые дал прокурор (каждая — отдельная ссылка)."""
@@ -3041,6 +3073,235 @@ DOSSIER_LINKS_QUESTION = (
     "итогового дела собирается без гиперссылок.")
 
 
+#: v87 (пункт 1 «Обратная связь.docx», решение пользователя `per_page`):
+#: название постановления берётся из напечатанного документа — в
+#: «ИИ-документ.txt» оно идёт строкой после «ПОСТАНОВЛЕНИЕ № 0001-1»
+#: («О принятии обращения к собственному производству»).
+DOC_HEAD_RE = re.compile(
+    r"^\s*(ПОСТАНОВЛЕНИЕ|ПРИКАЗ|ПРЕДСТАВЛЕНИЕ|ТРЕБОВАНИЕ)\s*№?\s*"
+    r"[0-9A-Za-zА-Яа-я._-]*\s*$", re.IGNORECASE)
+DOC_DATE_RE = re.compile(r"\d{2}\.\d{2}\.\d{4}")
+#: Файлы узла, в которых напечатан документ (первый найденный даёт название).
+DOC_TEXT_NAMES = ("ИИ-документ.txt", "Постановление (ИИ-документ).txt")
+
+
+def document_title_from_text(text: str) -> str:
+    """Название постановления из текста документа (v87, п.1).
+
+    Берётся первая содержательная строка после «ПОСТАНОВЛЕНИЕ № …»: строки
+    бланка («STATE OF SAN-ANDREAS»), пустые и строка «Лос-Сантос, 08.12.2026»
+    пропускаются. Пустой ответ — заголовка в тексте нет.
+    """
+    lines = [str(line).strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not DOC_HEAD_RE.match(line):
+            continue
+        for candidate in lines[index + 1:index + 8]:
+            if not candidate:
+                continue
+            if DOC_DATE_RE.search(candidate):
+                continue
+            if len(candidate) < 4:
+                continue
+            return candidate.strip(" .,;")
+        break
+    return ""
+
+
+def folder_document_title(folder) -> str:
+    """Название постановления, напечатанного в папке узла (v87, п.1)."""
+    for name in DOC_TEXT_NAMES:
+        path = Path(folder) / name
+        try:
+            if not path.exists():
+                continue
+            title = document_title_from_text(
+                path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+        if title:
+            return title
+    return ""
+
+
+#: v87 (пункт 1 «Обратная связь.docx», решение пользователя `per_page`):
+#: страница постановления в имени файла — «0001-2 — Этап 2.1 — стр. 1.png»
+#: (программа печатает страницы именно так). Номер документа («0001-2») —
+#: первое слово имени: по нему находится название постановления из плана.
+PNG_PAGE_RE = re.compile(
+    r"^(?P<stem>.+?)\s*[—–-]\s*(?:стр\.|страниц\w*)\s*(?P<page>\d+)\s*$",
+    re.IGNORECASE)
+PNG_DOC_NUMBER_RE = re.compile(
+    r"^(?P<number>[0-9A-Za-zА-Яа-я]+(?:-[0-9A-Za-zА-Яа-я]+)*)")
+
+
+def _natural_key(value) -> tuple:
+    """Ключ естественной сортировки: «0001-2» раньше «0001-10»."""
+    parts = re.split(r"(\d+)", str(value or ""))
+    return tuple(int(part) if part.isdigit() else part.lower()
+                 for part in parts if part != "")
+
+
+def png_page_rows(root, case: "GovCase" = None, doc_base: str = "") -> list:
+    """Страницы .png постановлений дела ПО ПОРЯДКУ (v87, п.1).
+
+    Раунд «Дело-Уточнение» спрашивает прямой адрес у КАЖДОЙ страницы .png,
+    поэтому строки окна — это страницы, а не документы. Каждая строка:
+
+    * `file` — имя страницы в папке («0001-2 — Этап 2.1 — стр. 1»);
+    * `title` — название постановления целиком (из плана шагов по номеру
+      документа, иначе имя файла);
+    * `page`, `pages` — номер страницы и число страниц постановления;
+    * `label` — строка ответа раунда: «О возбуждении уголовного дела —
+      1 страница» (по ней `dossier.document_page_rows` складывает страницы
+      обратно в документы).
+
+    Страницы итогового дела (DJA-…) не берутся: раунд спрашивает адреса
+    постановлений, из которых дело состоит. Порядок — по номеру документа и
+    странице, как просил прокурор («программа располагает их ПО ПОРЯДКУ»).
+
+    `doc_base` — общий номер дела («0001»): в папке документов лежат
+    постановления разных дел и ведомств («Постановление FIB/FIB-ID-1.png»),
+    а строки окна относятся только к этому делу, поэтому берутся страницы,
+    имя которых начинается с номера дела («0001-1 — Этап 1 — стр. 1»).
+    Пустой `doc_base` — фильтр не применяется (старые дела без общего
+    номера).
+    """
+    try:
+        paths = list(Path(root).rglob("*.png"))
+    except Exception:
+        return []
+    mode = str(getattr(case, "mode", "") or "") if case is not None else ""
+    wanted_base = str(doc_base or "").strip()
+    if not wanted_base and case is not None:
+        wanted_base = str(getattr(case, "doc_base", "") or "")
+    # Общий номер дела у обращения и у дела прокурора один («0001»), поэтому
+    # режим различает обёртка папок: «Обращение» и «Постановление прокурора»
+    # (v84, `single_wrapper`). Без неё в строки окна попали бы страницы
+    # чужого режима.
+    try:
+        wrapper = (base.decree_folder_name() if modes.is_decree(mode)
+                   else base.appeal_folder_name())
+    except Exception:
+        wrapper = ""
+    groups: dict = {}
+    order: list = []
+    for path in paths:
+        name = path.name
+        # Имя страницы без расширения. Переменная НЕ называется `base`:
+        # `base` в этом модуле — `postanovlenie_data` (имена папок режима).
+        file_base = name[:-4] if name.lower().endswith(".png") else name
+        file_base = file_base.strip()
+        if not file_base or file_base.upper().startswith("DJA"):
+            continue
+        if wanted_base and not (
+                file_base.lower().startswith(wanted_base.lower() + "-")
+                or file_base.lower() == wanted_base.lower()):
+            continue
+        if wrapper and not any(str(part).startswith(wrapper)
+                               for part in path.parts[:-1]):
+            continue
+        match = PNG_PAGE_RE.match(file_base)
+        if match:
+            stem = match.group("stem").strip(" —–-")
+            page = int(match.group("page") or 1)
+        else:
+            stem = file_base
+            page = 1
+        number_match = PNG_DOC_NUMBER_RE.match(stem)
+        number = number_match.group("number") if number_match else ""
+        # Документы разных узлов не смешиваются: группа — это папка узла и
+        # имя постановления без номера страницы.
+        key = f"{path.parent}|{stem.lower()}"
+        row = groups.get(key)
+        if row is None:
+            title = ""
+            try:
+                title = folder_document_title(path.parent)
+            except Exception:
+                title = ""
+            if not title and case is not None and number:
+                try:
+                    title = plan_title_by_number(case, number)
+                except Exception:
+                    title = ""
+            title = (title or stem).strip()
+            if modes.is_decree(mode):
+                # v87 (`supervision_preamble`): в надзорном режиме слова
+                # «обращение»/«гражданин» не печатаются — в том числе в
+                # названиях постановлений раздела «VI. МАТЕРИАЛЫ ДЕЛА».
+                title = modes.decree_clean_title(title) or title
+            row = {"file": stem, "number": number, "title": title,
+                   "pages": page}
+            groups[key] = row
+            order.append(row)
+        else:
+            row["pages"] = max(int(row.get("pages") or 1), page)
+    out: list = []
+    for row in sorted(order, key=lambda item: (
+            _natural_key(item.get("number") or item.get("file")),
+            str(item.get("file") or "").lower())):
+        title = str(row.get("title") or row.get("file") or "").strip()
+        pages = max(int(row.get("pages") or 1), 1)
+        for number in range(1, pages + 1):
+            out.append({
+                "file": f"{row['file']} — стр. {number}" if pages > 1
+                        else str(row.get("file") or ""),
+                "title": title,
+                "number": str(row.get("number") or ""),
+                "page": number,
+                "pages": pages,
+                "label": f"{title} — {number} страница",
+            })
+    return out
+
+
+def plan_title_by_number(case: "GovCase", doc_number: str) -> str:
+    """Название постановления по номеру документа («0001-2») (v87, п.1).
+
+    Раунд «Дело-Уточнение» показывает прокурору страницы .png, а в раздел
+    «VI. МАТЕРИАЛЫ ДЕЛА» идёт НАЗВАНИЕ постановления целиком — оно берётся из
+    плана шагов (`current_plan`, затем `work_plan`) по номеру документа,
+    который напечатан в имени страницы. Пустая строка — номер в плане не
+    найден (тогда подпись остаётся именем файла).
+    """
+    wanted = str(doc_number or "").strip().lower()
+    if not wanted or case is None:
+        return ""
+    try:
+        plans = [case.current_plan() or [], case.work_plan or []]
+    except Exception:
+        plans = [getattr(case, "work_plan", None) or []]
+    for plan in plans:
+        for item in plan or []:
+            if not isinstance(item, dict):
+                continue
+            number = str(item.get("doc_number") or "").strip().lower()
+            if number != wanted:
+                continue
+            title = str(item.get("title") or item.get("kind") or "").strip()
+            if title:
+                return title
+    return ""
+
+
+def parse_page_answer_row(line: str) -> tuple:
+    """Строка ответа «Дело-Уточнение»: (страница .png, адрес) (v87, п.1).
+
+    Прокурор пишет «0001-1 — Этап 1 — стр. 1: https://…». Адрес может
+    отсутствовать — тогда вторая часть пустая, а страница остаётся строкой
+    раздела «VI. МАТЕРИАЛЫ ДЕЛА» без гиперссылки.
+    """
+    try:
+        import dossier as _dossier
+        match = _dossier.PER_PAGE_LINE_RE.match(str(line or "").strip())
+    except Exception:
+        return "", ""
+    if not match:
+        return "", ""
+    return match.group("name").strip(), match.group("url").rstrip(".,;:")
+
+
 def parse_dossier_links(text: str) -> tuple:
     """Разбор ответа раунда «Уточнение дела»: (строки, ссылки) (v86, п.3).
 
@@ -3523,12 +3784,20 @@ def _facts_lines(case: GovCase, meta: dict) -> list:
 # «Запрос/20261208-021840-3672-e1044d.7z», файл «Заявка (постановление
 # этапа).txt».
 #
-# ПЕРВУЮ строку заявки эти правки НЕ трогают: по ней промт определяет, что
-# прислал клиент («ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап …) — ДОКУМЕНТ»,
-# «ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ …», «ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2»,
-# «ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2»). О соответствии нумерации промт
-# предупреждён отдельной строкой раздела «СВЕДЕНИЯ ПО ДЕЛУ» и пунктом блока
-# v83 (промт 1.48).
+# ПЕРВУЮ строку заявки v87 тоже перевёл на язык режима: промт определяет, что
+# прислал клиент, по шапке, поэтому о новых шапках он предупреждён блоком v87
+# (промт 1.52, пункт 1). Шапки v87:
+#
+# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап …) — ДОКУМЕНТ» — рассмотрение
+#   обращения (прежняя);
+# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ» — надзорный
+#   режим: слова «по обращению» нет, а этап в нумерации окна;
+# * «ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ …» / «ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ
+#   ПРОКУРОРА (этап 1.1, раунд 1.1-2) …» — раунд вопросов;
+# * «ЗАЯВКА НА ЭТАП 1-УТОЧНЕНИЕ — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ
+#   ПОСТАНОВЛЕНИЕМ» — раунд о недостающих сведениях (v87, пункт 2);
+# * «ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2», «ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ
+#   ЭТАПА 2» — прежние служебные заявки.
 
 
 def _decree(case) -> bool:
@@ -3767,6 +4036,172 @@ def reorder_request(case: GovCase, prosecutor: str = "") -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+#: v87 (пункт 2 «Обратная связь.docx», решение пользователя `yes_missing`):
+#: в «0001-1 — Этап 1 — стр. 1.png» вводная напечатала «рассмотрев обращение
+#: гражданина Levi Killas от не указана», а в постановлении этапа 2.1 дата была
+#: («от 06.12.2026») — разнобой между этапами недопустим. Поэтому ПЕРЕД этапом
+#: 1 поднимается раунд «Этап 1-Уточнение»: ИИ анализирует сведения и спрашивает
+#: у прокурора только то, чего не хватает.
+MISSING_VALUE_RE = re.compile(
+    r"не\s+указ|не\s+установ|не\s+задан|не\s+извест|нет\s+дат",
+    re.IGNORECASE)
+
+
+def missing_requisites(case: GovCase, mode: str = "") -> list:
+    """Чего не хватает перед первым постановлением (v87, п.2).
+
+    Список понятных прокурору названий недостающих сведений: дата обращения
+    (в надзорном режиме — дата и время события) и заявитель (в надзорном
+    режиме — в отношении кого). Пустой список — всё на месте, раунд
+    «Этап 1-Уточнение» не поднимается. Значения вида «не указана» считаются
+    отсутствующими: именно из-за них в документе печаталось «от не указана».
+    """
+    fields = dict(getattr(case, "intake_fields", None) or {})
+    mode = modes.normalize(mode or getattr(case, "mode", "") or "")
+    decree = modes.is_decree(mode)
+
+    def blank(value) -> bool:
+        text = str(value or "").strip()
+        return not text or bool(MISSING_VALUE_RE.search(text))
+
+    missing: list = []
+    if blank(fields.get("appeal_date") or fields.get("filed_date")):
+        missing.append(
+            "дата и время события — когда произошло описанное событие"
+            if decree else
+            "дата обращения — когда обращение подано в Офис (день, месяц, год)")
+    if decree:
+        if blank(fields.get("subject_name")):
+            missing.append(
+                "в отношении кого — должность, имя и ведомство лица, чьи "
+                "действия проверяются")
+    elif blank(fields.get("applicant_name")):
+        missing.append("заявитель — фамилия и имя подавшего обращение")
+    return missing
+
+
+def intake_clarify_due(case: GovCase, mode: str = "") -> bool:
+    """Поднимать ли раунд «Этап 1-Уточнение» (v87, п.2).
+
+    Раунд живёт ПЕРЕД первым постановлением, поэтому он поднимается только
+    когда: проверка обращения (в надзорном режиме — проверка ситуации) уже
+    отвечена, документов дела ещё нет, прокурор не отвечал на вопросы узла 1
+    и не закрывал их стоп-краном, и недостающие сведения действительно есть.
+    """
+    mode = modes.normalize(mode or getattr(case, "mode", "") or "")
+    if not str(getattr(case, "intake_answer", "") or "").strip():
+        return False
+    for row in (getattr(case, "stages", None) or []):
+        if isinstance(row, dict) and str(row.get("doc_number") or "").strip():
+            # Документ уже напечатан — раунд опоздал.
+            return False
+    try:
+        import ogp_stages as _stages
+        if _stages.clarify_closed(case, "1"):
+            return False
+        # Раунд по узлу 1 уже был (в надзорном режиме это проверка полноты
+        # описания, v81 `one_round_before_chain`) — новый слой поверх него не
+        # поднимается, чтобы не спорить с прежним ходом цепочки.
+        if _stages.clarify_rounds(case, "1"):
+            return False
+    except Exception:
+        return False
+    return bool(missing_requisites(case, mode))
+
+
+def intake_clarify_label(case: GovCase, mode: str = "") -> str:
+    """Подпись раунда: «Этап 1-Уточнение» (v87, п.2).
+
+    Номер этапа — в нумерации режима (`gov_modes.node_display`), поэтому в
+    надзорном режиме подпись та же: первый узел показывается как «1».
+    """
+    shown = modes.node_display(mode or getattr(case, "mode", "") or "", "1")
+    return f"Этап {shown or '1'}-Уточнение"
+
+
+def intake_clarify_request_name(case: GovCase, mode: str = "") -> str:
+    """Имя файла заявки раунда: «Этап 1-Уточнение.txt» (v87, п.2)."""
+    return intake_clarify_label(case, mode) + ".txt"
+
+
+def intake_clarify_request(case: GovCase, mode: str = "",
+                           prosecutor: str = "") -> str:
+    """Заявка раунда «Этап 1-Уточнение»: вопросы о недостающем (v87, п.2).
+
+    Отличия от `clarify_request` (раунд ПОСЛЕ документа подэтапа):
+
+    * документ ещё НЕ вынесен — поэтому «постановление этого этапа уже
+      вынесено» здесь не пишется, а печатать документ в ответе запрещено;
+    * клиент сам называет, чего не хватает (`missing_requisites`), и просит ИИ
+      спросить именно об этом — иначе дата обращения оставалась «не указана»
+      в одном постановлении и появлялась в другом;
+    * ответы прокурора уходят в память дела и повторяются во всех
+      постановлениях дела дословно.
+    """
+    mode = modes.normalize(mode or getattr(case, "mode", "") or "")
+    missing = missing_requisites(case, mode)
+    label = intake_clarify_label(case, mode)
+    word = modes.text(mode, "case_word") or "дело"
+    lines: list = [
+        f"ЗАЯВКА НА {label.upper()} — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ "
+        "ПОСТАНОВЛЕНИЕМ",
+    ]
+    if prosecutor:
+        lines.append(f"Прокурор: {prosecutor}")
+    lines += [
+        "",
+        "ЗАДАЧА: посмотри сведения по делу и задай прокурору вопросы только о "
+        "том, чего не хватает, чтобы первое постановление этого дела было "
+        "вынесено верно и чтобы ОДИНАКОВЫЕ сведения повторились во всех "
+        "постановлениях дела дословно.",
+        "",
+    ]
+    if missing:
+        lines.append("ЧЕГО НЕ ХВАТАЕТ (нашёл клиент — спроси об этом):")
+        lines.extend(f"  - {item}" for item in missing)
+        lines.append("")
+    lines += [
+        "Документ в этом ответе НЕ нужен: постановление ещё не выносится. "
+        "Нужны только вопросы прокурору.",
+        "ВОПРОСОВ: от одного до шести, каждый — про одно конкретное сведение "
+        "(дата, лицо, номер, документ, место, результат действия). Не "
+        "спрашивай то, что уже есть в сведениях по делу.",
+        "Если сведений достаточно и уточнять нечего — вопросов не задавай, а "
+        "вместо блока напиши одну строку: «Сведений достаточно: уточнение не "
+        "требуется».",
+        "",
+        "ФОРМАТ ОТВЕТА — скопируй эти строки ПОСИМВОЛЬНО:",
+        ogp_chain.CLARIFY_START,
+        "1. <текст вопроса прокурору>? [тип: один вариант]",
+        "- <вариант ответа: юридическое последствие>",
+        "- <вариант ответа: другое юридическое последствие>",
+        "2. <текст вопроса прокурору>? [тип: несколько вариантов]",
+        "- <вариант ответа>",
+        "- <вариант ответа>",
+        "3. <текст вопроса прокурору>? [тип: свободный ответ]",
+        ogp_chain.CLARIFY_END,
+        "",
+        "ТРЕБОВАНИЯ К БЛОКУ ВОПРОСОВ:",
+        "1) заголовок и конец блока напечатай ТОЧНО строками из образца: три "
+        "знака «=» с обеих сторон обязательны. Нельзя заменять «===» "
+        "звёздочками или решётками и нельзя писать заголовок словами без «===» "
+        "— иначе клиент не найдёт блок, и прокурор увидит пустое окно "
+        "«Уточнение»;",
+        "2) каждый вопрос — отдельной НУМЕРОВАННОЙ строкой («1.», «2.», …), а "
+        "после вопроса в квадратных скобках тип: один вариант / несколько "
+        "вариантов / свободный ответ;",
+        "3) варианты ответа — строками через дефис под своим вопросом;",
+        "4) ответов за прокурора не придумывай, постановление не печатай и "
+        "служебных пометок клиента не повторяй.",
+        "",
+        f"Ответы прокурора уйдут в память {word} и будут повторены во всех "
+        "постановлениях дела дословно: дата обращения появится в каждом "
+        "документе одинаково, а если прокурор дату не дал — оборот «от …» не "
+        "печатается нигде.",
+    ]
+    return "\n".join(lines)
+
+
 def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
     """Заявка раунда уточнения: «Этап 2.1-2 (уточнение)» (v68).
 
@@ -3809,8 +4244,14 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
     where = ("итоговое решение по обращению (этап 3)" if etap == 3
              else f"постановление подэтапа {_shown(case, f'2.{step}')} из "
                   f"{len(plan)}" + (f" — «{title}»" if title else ""))
+    # v87 (`supervision_preamble`, `request_name_mode_number`): в надзорном
+    # режиме обращения нет, а этап показывается в нумерации окна — «1.1», а не
+    # служебной «2.1». Прежняя шапка осталась у рассмотрения обращения: по ней
+    # промт узнаёт заявку раунда (промт 1.52, пункт 1 блока v87).
+    head_word = ("ПОСТАНОВЛЕНИЯ ПРОКУРОРА" if _decree(case) else "ПО ОБРАЩЕНИЮ")
     lines: list = [
-        f"ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ (этап {kind}, раунд {label}) "
+        f"ЗАЯВКА НА УТОЧНЕНИЕ {head_word} "
+        f"(этап {_shown(case, kind)}, раунд {_shown(case, label)}) "
         "— ВОПРОСЫ ПРОКУРОРУ",
     ]
     if prosecutor:

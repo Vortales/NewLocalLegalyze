@@ -433,7 +433,8 @@ class OneCallTests(unittest.TestCase):
     def test_stage_button_sends_the_document_request(self):
         action = _method(self.ui, "_run_main_action")
         self.assertIn("self._send_node_document(kind", action)
-        self.assertIn('request_name=f"Заявка (Этап {kind}).txt"', action)
+        # v87 (`request_name_mode_number`): номер — в нумерации окна.
+        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', action)
         sender = _method(self.ui, "_send_node_document")
         self.assertIn("cases.node_document_request(", sender)
         self.assertIn("pending_send.build_record(", sender)
@@ -1009,15 +1010,15 @@ class ReleaseTests(unittest.TestCase):
 
     def test_version_is_bumped(self):
         config = _src("config.py")
-        self.assertIn('CURRENT_VERSION = "2.42.0"', config)
+        self.assertIn('CURRENT_VERSION = "2.43.0"', config)
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
 
     def test_remarks_file_exists(self):

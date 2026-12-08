@@ -675,17 +675,25 @@ class FormDoesNotRenderTests(unittest.TestCase):
             violation_clause="пункта 8.5 и пункта 8.1",
             violation_act="Устав Los Santos County Sheriff Department",
             penalty="строгий выговор",
-            situation="При проведении проверки установлено, что сотрудник допустил нарушение.",
+            situation="Рукописное поле обстоятельств: в документ не идёт.",
+            established="При проведении проверки установлено, что сотрудник допустил нарушение.",
             evidence="не представлены",
         )
         text = doc.to_document_txt()
         for expected in ("LOS SANTOS COUNTY SHERIFF'S DEPARTMENT", "INTERNAL AFFAIRS DIVISION",
                          "Постановление о выдаче дисциплинарного взыскания",
                          "Дата: 06.11.2026", "№ LSCSD-IAD-1", "ПОСТАНОВИЛ:",
-                         "Основание:", "Обстоятельства:",
+                         "Основание:", "УСТАНОВИЛ:",
                          "Подпись: Marcus Nomad"):
             self.assertIn(expected, text)
         self.assertLess(text.index("ПОСТАНОВИЛ:"), text.index("Основание:"))
+        # v87 (пункт 3 «Обратная связь.docx», решение `ai_only_documents`):
+        # все данные проходят через ИИ — рукописные строки полей не попадают ни
+        # в .png, ни в «ИИ-документ.txt». Раздел «УСТАНОВИЛ» несёт только текст
+        # ответа ИИ, а прежнее «Обстоятельства: <поле>» больше не печатается.
+        self.assertNotIn("Обстоятельства:", text)
+        self.assertNotIn("Рукописное поле обстоятельств", text)
+        self.assertLess(text.index("УСТАНОВИЛ:"), text.index("ПОСТАНОВИЛ:"))
 
     def test_ai_answer_files_live_in_the_chosen_folder(self):
         """История, ИИ-документ.txt и PNG — в ВЫБРАННОЙ папке, а не в %APPDATA%."""

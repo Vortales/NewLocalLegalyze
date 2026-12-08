@@ -1035,15 +1035,15 @@ class PromptAndReleaseTests(unittest.TestCase):
         self.assertIn(ogp_chain.PLAN_END, text)
 
     def test_version_is_bumped(self):
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src("config.py"))
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"', _src("native_browser.py"))
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src("config.py"))
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"', _src("native_browser.py"))
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
 
     def test_changelog_and_readme_describe_v68(self):
         notes = (ROOT / "ИСПРАВЛЕНИЯ_v68.md").read_text(encoding="utf-8")

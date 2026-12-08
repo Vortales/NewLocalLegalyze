@@ -433,7 +433,8 @@ class Stage3CloseButtonTests(unittest.TestCase):
         self.assertEqual(ogp_stages.node_caption(case),
                          ogp_stages.CLOSE_CAPTION)
         self.assertEqual(ogp_stages.close_blocked(case), "")
-        self.assertEqual(ogp_stages.CLOSE_CAPTION, "Закрыть обращение")
+        # v87 (`plain_close`): «Закрыть» одним словом (оба режима).
+        self.assertEqual(ogp_stages.CLOSE_CAPTION, "Закрыть")
 
     def test_auto_document_alone_is_enough(self):
         case = self._stage3_case()
@@ -966,7 +967,7 @@ class WindowGeometryTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 class ReleaseTests(unittest.TestCase):
-    """Отметки выпуска в ЭТОЙ папке: 2.36.0 / `universal-embedded-v86`.
+    """Отметки выпуска в ЭТОЙ папке: 2.36.0 / `universal-embedded-v87`.
 
     v71: сторожевые проверки версии подняты до текущего выпуска (папка одна,
     номер только растёт); метки самого v70 (2.26.0, промт 1.42) ниже остаются
@@ -974,16 +975,16 @@ class ReleaseTests(unittest.TestCase):
     """
 
     def test_version_is_bumped(self):
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src("config.py"))
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src("config.py"))
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
 
     def test_prompt_1_42_exists_and_keeps_the_markers(self):
         path = PROMPTS / "promt 1.42.txt"

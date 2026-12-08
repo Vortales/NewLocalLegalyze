@@ -686,16 +686,16 @@ class ReleaseV71Tests(unittest.TestCase):
     def test_version_is_bumped(self):
         # v78: папка несёт выпуск 2.35.0 / `universal-embedded-v79`; прежние
         # метки v71 остаются только в истории (README, changelog).
-        self.assertIn('CURRENT_VERSION = "2.42.0"', _src("config.py"))
-        self.assertIn("universal-embedded-v86", _src("diagnostics.py"))
-        self.assertIn('release="universal-embedded-v86"',
+        self.assertIn('CURRENT_VERSION = "2.43.0"', _src("config.py"))
+        self.assertIn("universal-embedded-v87", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v87"',
                       _src("native_browser.py"))
         build = _src("СБОРКА_NUITKA.txt")
-        self.assertIn("2.42.0.0", build)
-        self.assertIn("TestLegalUniversal_v86", build)
+        self.assertIn("2.43.0.0", build)
+        self.assertIn("TestLegalUniversal_v87", build)
         script = _src("build_nuitka_standalone.ps1")
-        self.assertIn('"--file-version=2.42.0.0"', script)
-        self.assertIn('"--product-version=2.42.0.0"', script)
+        self.assertIn('"--file-version=2.43.0.0"', script)
+        self.assertIn('"--product-version=2.43.0.0"', script)
 
     def test_changelog_describes_v71(self):
         notes = (ROOT / "ИСПРАВЛЕНИЯ_v71.md").read_text(encoding="utf-8")

@@ -130,14 +130,26 @@ def node_step(kind) -> int:
     return 0
 
 
-def canonical_index(kind, plan_size: int) -> int:
+def canonical_index(kind, plan_size: int, mode: str = "") -> int:
     """Индекс этапа по каноническому порядку (до фиксации).
 
     Этап 1 — 1; подэтап 2.N — 1 + N; этап 3 — за последним подэтапом. Для
     плана из двух подэтапов получается согласованный набор 1, 2, 3, 4.
+
+    v87 (`first_doc_index_one`): в надзорном режиме узел «1» — проверка
+    ситуации — постановления НЕ печатает, поэтому первый номер не резервируется
+    за ним: цепочка «Постановления прокурора» идёт с «0001-1» (узел «2.N»
+    печатается этапом 1.N и получает индекс N), а итоговое «Дело» — сразу за
+    последним постановлением цепочки. Нулевой индекс означает «документа нет».
     """
     text = str(kind or "").strip()
     step = node_step(text)
+    if modes.is_decree(mode):
+        if step:
+            return step
+        if text == "3":
+            return max(1, int(plan_size or 0) + 1)
+        return 0
     if step:
         return 1 + step
     if text == "3":
@@ -145,7 +157,7 @@ def canonical_index(kind, plan_size: int) -> int:
     return 1
 
 
-def node_index(index_map, kind, plan_size: int = 0) -> int:
+def node_index(index_map, kind, plan_size: int = 0, mode: str = "") -> int:
     """Индекс этапа: зафиксированный или новый свободный (решение `freeze`).
 
     `index_map` — сохранённое в деле соответствие {узел: индекс}. Уже
@@ -159,7 +171,11 @@ def node_index(index_map, kind, plan_size: int = 0) -> int:
     kind = str(kind or "").strip()
     if kind in table:
         return table[kind]
-    wanted = canonical_index(kind, plan_size)
+    wanted = canonical_index(kind, plan_size, mode)
+    if wanted <= 0:
+        # v87: узел без постановления (проверка ситуации надзорного режима)
+        # номера не занимает.
+        return 0
     taken = set(table.values())
     if wanted not in taken:
         return wanted
