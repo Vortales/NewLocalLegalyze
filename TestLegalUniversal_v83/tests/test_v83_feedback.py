@@ -1,0 +1,775 @@
+"""tests/test_v83_feedback.py — пины выпуска v83 («Обратная связь.docx»).
+
+ТЗ — выгрузка `Запрос/Постановление_83.7z`, файл «Обратная связь.docx»
+(4 пункта), решения пользователя приняты в двух раундах уточнений:
+
+* пункт 1 — ведомство FIB в шапке «Постановление FIB-ID-N»:
+  «FEDERAL INVESTIGATION BUREAU» вместо «DEPARTMENT OF JUSTICE»
+  (`fib_vedomstvo`, `fib_doj`, `fib_guard`);
+* пункт 1 (продолжение) — реквизиты «Ведомство» и «Подразделение» форма
+  подставляет автоматически из профиля ведомства, а правка пользователя
+  важнее ответа ИИ (`rekvizity_hybrid`);
+* пункт 2 — материал надзорного режима уходил в папку функции «Рассмотреть
+  Обращение»: режим окна фиксируется в записи отложенной отправки, а разбор
+  ответа берёт хранилище дел СВОЕГО режима (`decree_answer_mode`);
+* пункт 3 — надпись «обратная связь ds:insideofdead» ровно посередине
+  свободного промежутка между «Готов к работе» и «промт: …»
+  (`feedback_center_gap`);
+* пункт 4 — краткий анализ «IB | Intelligence Branch» под будущую функцию
+  «Постановление IB»: документ `АНАЛИЗ_IB.md`, код функции НЕ пишется
+  (`ib_analysis_doc`);
+* промт — выпущен `promt 1.48.txt` (копия 1.47 + блок v83), прежние промты не
+  тронуты (`promt_148_full`);
+* дата выпуска — 08.12.2026, срок тестовой версии до 07.01.2027
+  (`release_date_1208`).
+
+PyQt6 в окружении нет, поэтому GUI-проверки ведутся по исходнику
+(`ast.parse` + поиск по тексту), а поведенческие — по чистым функциям
+`postanovlenie_data`, `gov_case`, `gov_modes`, `doc_layout`, `pending_send` и
+`trial_gate`.
+"""
+import ast
+import pathlib
+import re
+import tempfile
+import unittest
+from datetime import date, datetime, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO = ROOT.parent
+PROMPTS = REPO / "Для новой версии" / "Текущий промт"
+
+import config  # noqa: E402
+import doc_layout as dl  # noqa: E402
+import gov_case as gcase  # noqa: E402
+import gov_modes as gmodes  # noqa: E402
+import pending_send as psend  # noqa: E402
+import postanovlenie_data as pdoc  # noqa: E402
+import trial_gate  # noqa: E402
+
+
+def _src(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def _func(source: str, name: str) -> str:
+    """Текст функции верхнего уровня по имени."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and node.name == name:
+            return ast.get_source_segment(source, node) or ""
+    raise AssertionError(f"функция {name} не найдена")
+
+
+def _method(filename: str, cls_name: str, name: str) -> str:
+    source = _src(filename)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ClassDef) and node.name == cls_name:
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                        and item.name == name:
+                    return ast.get_source_segment(source, item) or ""
+    raise AssertionError(f"метод {cls_name}.{name} не найден в {filename}")
+
+
+def _assign(source: str, name: str) -> str:
+    """Текст присваивания верхнего уровня (без предшествующих комментариев)."""
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    return ast.get_source_segment(source, node) or ""
+    raise AssertionError(f"присваивание {name} не найдено")
+
+
+def _prompt(name: str) -> str:
+    path = PROMPTS / name
+    if not path.exists():
+        raise AssertionError(f"нет файла {path}")
+    return path.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+#  Отметки выпуска
+# --------------------------------------------------------------------------- #
+
+class ReleaseMarksTests(unittest.TestCase):
+    """2.39.0 / 08.12.2026 / `universal-embedded-v83` — во всех пяти местах."""
+
+    def test_version_and_dates_in_config(self):
+        self.assertEqual(config.CURRENT_VERSION, "2.39.0")
+        self.assertEqual(config.RELEASE_DATE, "2026-12-08")
+        self.assertEqual(config.TRIAL_DAYS, 30)
+
+    def test_release_revision(self):
+        self.assertIn("universal-embedded-v83", _src("diagnostics.py"))
+        self.assertIn('release="universal-embedded-v83"',
+                      _src("native_browser.py"))
+        self.assertNotIn("universal-embedded-v82", _src("diagnostics.py"))
+        self.assertNotIn("universal-embedded-v82", _src("native_browser.py"))
+
+    def test_build_scripts(self):
+        script = _src("build_nuitka_standalone.ps1")
+        self.assertIn('"--file-version=2.39.0.0"', script)
+        self.assertIn('"--product-version=2.39.0.0"', script)
+        build = _src("СБОРКА_NUITKA.txt")
+        self.assertIn("2.39.0.0", build)
+        self.assertIn("TestLegalUniversal_v83", build)
+        self.assertIn("(v83)", build)
+
+    def test_previous_release_stays_frozen(self):
+        old = REPO / "TestLegalUniversal_v82" / "config.py"
+        if not old.exists():
+            self.skipTest("папка прежнего выпуска не найдена рядом")
+        text = old.read_text(encoding="utf-8")
+        self.assertIn('CURRENT_VERSION = "2.38.0"', text)
+        self.assertIn('RELEASE_DATE = "2026-12-07"', text)
+
+    def test_readme_block_order(self):
+        text = _src("README.md")
+        self.assertIn("v83", text)
+        self.assertLess(text.index("v83"), text.index("**v82**"))
+        self.assertIn("2.39.0", text)
+
+    def test_fixes_document_exists(self):
+        path = ROOT / "ИСПРАВЛЕНИЯ_v83.md"
+        self.assertTrue(path.exists(), "нет ИСПРАВЛЕНИЯ_v83.md")
+        text = path.read_text(encoding="utf-8")
+        for mark in ("Пункт 1", "Пункт 2", "Пункт 3", "Пункт 4",
+                     "FEDERAL INVESTIGATION BUREAU", "promt 1.48.txt"):
+            self.assertIn(mark, text)
+
+
+class TrialTermTests(unittest.TestCase):
+    """Срок тестовой версии считается от новой даты выпуска."""
+
+    RELEASE = date(2026, 12, 8)
+
+    def test_expiry_moves_with_the_release(self):
+        self.assertEqual(trial_gate.expiry_date(self.RELEASE, 30),
+                         date(2027, 1, 7))
+        self.assertEqual(trial_gate.parse_release_date(config.RELEASE_DATE),
+                         self.RELEASE)
+
+    def test_last_day_is_allowed(self):
+        got = trial_gate.verdict(datetime(2027, 1, 7, tzinfo=timezone.utc),
+                                 self.RELEASE, config.TRIAL_DAYS)
+        self.assertTrue(got["allowed"])
+        self.assertEqual(got["reason"], "ok")
+        self.assertEqual(got["days_left"], 0)
+
+    def test_next_day_is_blocked(self):
+        got = trial_gate.verdict(datetime(2027, 1, 8, tzinfo=timezone.utc),
+                                 self.RELEASE, config.TRIAL_DAYS)
+        self.assertFalse(got["allowed"])
+        self.assertEqual(got["reason"], "expired")
+
+    def test_block_text_names_the_new_version_and_date(self):
+        got = trial_gate.verdict(datetime(2027, 2, 1, tzinfo=timezone.utc),
+                                 self.RELEASE, config.TRIAL_DAYS)
+        title, body = trial_gate.block_text(got)
+        self.assertEqual(title, "Срок тестовой версии истёк")
+        self.assertIn("2.39.0", body)
+        self.assertIn("07.01.2027", body)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 1: ведомство FIB
+# --------------------------------------------------------------------------- #
+
+class FibDepartmentTests(unittest.TestCase):
+    """Шапка «Постановление FIB-ID-N» — название ведомства (решения
+    `fib_vedomstvo` и `fib_doj`)."""
+
+    def test_profile_carries_the_bureau_name(self):
+        profile = pdoc.department("FIB")
+        self.assertEqual(profile.key, "FIB")
+        self.assertEqual(profile.vedomstvo, "FEDERAL INVESTIGATION BUREAU")
+        self.assertEqual(profile.label, "FIB — Federal Investigation Bureau")
+
+    def test_old_header_is_gone_from_the_profile(self):
+        block = _assign(_src("postanovlenie_data.py"),
+                        "DEPARTMENT_FIB_PROFILE")
+        self.assertNotIn("DEPARTMENT OF JUSTICE", block)
+        self.assertIn("FEDERAL INVESTIGATION BUREAU", block)
+
+    def test_subdivision_and_numbering_are_untouched(self):
+        profile = pdoc.department("FIB")
+        self.assertEqual(profile.podrazdelenie, "INTERNAL DISCIPLINE (ID)")
+        self.assertEqual(profile.prefix, "FIB-ID")
+        self.assertEqual(profile.folder_prefix, "Постановление FIB №")
+        self.assertEqual(profile.history_kind, "iad_fib")
+        self.assertEqual(profile.charter,
+                         "Устав Federal Investigation Bureau")
+
+    def test_neighbours_keep_their_faction_names(self):
+        self.assertEqual(pdoc.department("LSPD").vedomstvo,
+                         "LOS SANTOS POLICE DEPARTMENT")
+        self.assertEqual(pdoc.department("LSPD").podrazdelenie,
+                         "INTERNAL AFFAIRS DIVISION (IAD)")
+        self.assertEqual(pdoc.department("LSCSD").vedomstvo,
+                         pdoc.DEFAULT_VEDOMSTVO)
+
+    def test_every_department_has_its_own_header(self):
+        heads = [profile.vedomstvo.upper() for profile in pdoc.DEPARTMENTS]
+        self.assertEqual(len(heads), 3)
+        self.assertEqual(len(set(heads)), 3)
+
+    def test_answer_of_the_bureau_is_recognised(self):
+        self.assertEqual(
+            pdoc.answer_department("FIB-ID-1", "FEDERAL INVESTIGATION BUREAU"),
+            "FIB")
+
+    def test_old_answer_is_not_rejected_by_the_number(self):
+        # Решение `fib_guard`: литералом старую шапку клиент не подменяет, а
+        # страж чужого ответа (v79, `keep_strict`) определяет ведомство по
+        # префиксу номера — ответ со старой шапкой не считается чужим.
+        self.assertEqual(
+            pdoc.answer_department("FIB-ID-1", "DEPARTMENT OF JUSTICE"), "FIB")
+        request = pdoc.Postanovlenie()
+        request.department = "FIB"
+        request.set("doc_number", "FIB-ID-1")
+        request.set("vedomstvo", "FEDERAL INVESTIGATION BUREAU")
+        answer = pdoc.Postanovlenie()
+        answer.set("doc_number", "FIB-ID-1")
+        answer.set("vedomstvo", "DEPARTMENT OF JUSTICE")
+        self.assertEqual(pdoc.answer_mismatch(answer, request), "")
+
+
+class DepartmentAutofillTests(unittest.TestCase):
+    """Форма подставляет реквизиты профиля автоматически (половина правила
+    `rekvizity_hybrid`: «ставить данные значения автоматически»)."""
+
+    def test_switch_fills_the_header_from_the_profile(self):
+        source = _method("postanovlenie_ui.py", "PostanovlenieDialog",
+                         "_on_department_changed")
+        self.assertIn('("vedomstvo", profile.vedomstvo)', source)
+        self.assertIn('("podrazdelenie", profile.podrazdelenie)', source)
+        self.assertIn('("violation_act", profile.charter)', source)
+
+    def test_autofill_is_silent_for_the_form(self):
+        # Пользователь не видит «прыжка» полей: сигналы блокируются, а значение
+        # пишется и в виджет, и в документ заявки.
+        source = _method("postanovlenie_ui.py", "PostanovlenieDialog",
+                         "_on_department_changed")
+        self.assertIn("blockSignals(True)", source)
+        self.assertIn("self.document.set(key, value)", source)
+
+
+ANSWER_TEXT = (
+    "===ОТВЕТ ИИ===\n"
+    "ПОСТАНОВЛЕНИЕ\n"
+    "Ведомство: Los Santos County Sheriff Department\n"
+    "Подразделение: Internal Affairs Division (IAD)\n"
+    "Номер: LSCSD-IAD-1\n"
+    "Вид документа: Постановление о выдаче дисциплинарного взыскания\n"
+    "В отношении: Kyousuke Killa (42661)\n"
+    "Обстоятельства: установлено нарушение формы одежды\n"
+    "Пункт: часть 1 статьи 12 Устава Los Santos County Sheriff Department\n"
+    "Взыскание: Выговор\n"
+    "КОНЕЦ ПОСТАНОВЛЕНИЯ\n"
+    "===КОНЕЦ ОТВЕТА===\n"
+)
+
+
+def _request(department: str, vedomstvo: str = "", podrazdelenie: str = "",
+             number: str = ""):
+    """Заявка окна: то, что форма отправила в чат."""
+    doc = pdoc.Postanovlenie()
+    doc.department = department
+    if number:
+        doc.set("doc_number", number)
+    if vedomstvo:
+        doc.set("vedomstvo", vedomstvo)
+    if podrazdelenie:
+        doc.set("podrazdelenie", podrazdelenie)
+    return doc
+
+
+class RekvizityHybridTests(unittest.TestCase):
+    """Правка пользователя важнее ответа ИИ (`rekvizity_hybrid`), стандартная
+    заявка — нет (`fib_guard`)."""
+
+    def test_user_values_come_back_from_the_request(self):
+        # Повод из выгрузки «Постановление_83.7z»: заявка несла «ATF» и
+        # «ACADEMY», а ИИ напечатал стандартную шапку LSCSD.
+        answer = pdoc.parse_ai_answer(ANSWER_TEXT)
+        request = _request("LSCSD", "ATF", "ACADEMY", "LSCSD-IAD-1")
+        changes = pdoc.restore_user_rekvizites(answer, request)
+        self.assertEqual(answer.get("vedomstvo"), "ATF")
+        self.assertEqual(answer.get("podrazdelenie"), "ACADEMY")
+        self.assertEqual([(row[0], row[3]) for row in changes],
+                         [("vedomstvo", True), ("podrazdelenie", True)])
+
+    def test_standard_request_leaves_the_answer_alone(self):
+        # Заявка несла реквизиты профиля — ответ ИИ не правится, расхождение
+        # только видно в диагностике (`restored=False`).
+        answer = pdoc.parse_ai_answer(ANSWER_TEXT.replace(
+            "Los Santos County Sheriff Department", "DEPARTMENT OF JUSTICE")
+            .replace("Internal Affairs Division (IAD)",
+                     "INTERNAL DISCIPLINE (ID)")
+            .replace("LSCSD-IAD-1", "FIB-ID-1"))
+        answer.department = "FIB"
+        request = _request("FIB", "FEDERAL INVESTIGATION BUREAU",
+                           "INTERNAL DISCIPLINE (ID)", "FIB-ID-1")
+        changes = pdoc.restore_user_rekvizites(answer, request)
+        self.assertEqual(answer.get("vedomstvo"), "DEPARTMENT OF JUSTICE")
+        self.assertEqual([(row[0], row[3]) for row in changes],
+                         [("vedomstvo", False)])
+
+    def test_matching_answer_gives_no_events(self):
+        answer = pdoc.parse_ai_answer(ANSWER_TEXT)
+        request = _request("LSCSD", answer.get("vedomstvo"),
+                           answer.get("podrazdelenie"), "LSCSD-IAD-1")
+        self.assertEqual(pdoc.restore_user_rekvizites(answer, request), [])
+
+    def test_nothing_to_compare_is_not_an_error(self):
+        request = _request("LSCSD", "ATF", "ACADEMY")
+        self.assertEqual(pdoc.restore_user_rekvizites(None, request), [])
+        answer = pdoc.parse_ai_answer(ANSWER_TEXT)
+        self.assertEqual(pdoc.restore_user_rekvizites(answer, None), [])
+
+    def test_case_of_the_profile_value_does_not_matter(self):
+        answer = pdoc.parse_ai_answer(ANSWER_TEXT.replace(
+            "Los Santos County Sheriff Department", "LOS SANTOS POLICE "
+                                                    "DEPARTMENT")
+            .replace("LSCSD-IAD-1", "LSPD-IAD-1"))
+        answer.department = "LSPD"
+        request = _request("LSPD", "los santos police department",
+                           "internal affairs division (iad)", "LSPD-IAD-1")
+        changes = pdoc.restore_user_rekvizites(answer, request)
+        self.assertEqual(changes[0][3], False)
+        self.assertEqual(answer.get("vedomstvo"), "LOS SANTOS POLICE DEPARTMENT")
+
+    def test_the_answer_is_fixed_before_rendering(self):
+        source = _method("main.py", "MainWindow", "_apply_iad_answer")
+        self.assertIn("pdoc.restore_user_rekvizites(", source)
+        self.assertIn('diag.event("documents.rekvizity"', source)
+        # Реквизиты возвращаются ПОСЛЕ разбора ответа и ДО рендера PNG.
+        self.assertLess(source.index("parse_ai_answer(saved_text"),
+                        source.index("restore_user_rekvizites"))
+        self.assertLess(source.index("restore_user_rekvizites"),
+                        source.index("prender.render_document"))
+
+    def test_the_stale_answer_guard_still_runs_first(self):
+        # Сверка «ответ на эту заявку» (v79, `keep_strict`) остаётся ДО правки
+        # реквизитов: иначе чужой документ получил бы шапку своего окна.
+        source = _method("main.py", "MainWindow", "_apply_iad_answer")
+        self.assertLess(source.index("answer_mismatch"),
+                        source.index("restore_user_rekvizites"))
+
+    def test_the_guard_is_wrapped_in_a_try_block(self):
+        source = _method("main.py", "MainWindow", "_apply_iad_answer")
+        self.assertIn('diag.exception("documents.rekvizity_restore")', source)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 2: материал надзорного режима — в папке своего режима
+# --------------------------------------------------------------------------- #
+
+class PendingSendModeTests(unittest.TestCase):
+    """Запись отложенной отправки хранит режим окна (`decree_answer_mode`)."""
+
+    def test_record_carries_the_mode(self):
+        record = psend.build_record(kind="document", request_text="заявка",
+                                    mode="decree")
+        self.assertEqual(record["mode"], "decree")
+
+    def test_mode_is_normalised_but_not_invented(self):
+        self.assertEqual(psend.build_record(kind="document", request_text="т",
+                                            mode=" DECREE ")["mode"], "decree")
+        self.assertEqual(psend.build_record(kind="document",
+                                            request_text="т")["mode"], "")
+
+    def test_modes_are_different_targets(self):
+        decree = psend.build_record(kind="document", request_text="т",
+                                    case_number="1", node_kind="2.1",
+                                    mode="decree")
+        review = psend.build_record(kind="document", request_text="т",
+                                    case_number="1", node_kind="2.1",
+                                    mode="review")
+        self.assertFalse(psend.same_target(decree, review))
+        self.assertFalse(psend.same_request(decree, review))
+        self.assertTrue(psend.same_target(decree, dict(decree)))
+
+    def test_old_records_without_the_mode_are_still_readable(self):
+        record = {"kind": "document", "case_number": "1", "node_kind": "2.1"}
+        self.assertEqual(record.get("mode"), None)
+        self.assertTrue(psend.same_target(record, dict(record)))
+
+    def test_describe_does_not_break_on_the_new_field(self):
+        record = psend.build_record(kind="document", request_text="т",
+                                    case_number="1", mode="decree")
+        self.assertIsInstance(psend.describe(record), str)
+
+
+class AnswerModeRoutingTests(unittest.TestCase):
+    """Разбор ответа берёт хранилище дел СВОЕГО режима."""
+
+    def test_helper_exists_and_reads_the_record_first(self):
+        source = _method("main.py", "MainWindow", "_gov_answer_mode")
+        self.assertIn("self._pending_send_record(allow_stale=True)", source)
+        self.assertIn("gmodes.MODE_DECREE", source)
+        self.assertIn("gmodes.MODE_REVIEW", source)
+        # Записи нет или она прежней версии — режим текущего окна.
+        self.assertIn('getattr(self, "_gov_mode", "")', source)
+        self.assertIn("gmodes.normalize(", source)
+
+    def test_helper_survives_a_broken_record(self):
+        source = _method("main.py", "MainWindow", "_gov_answer_mode")
+        self.assertIn('diag.exception("gov.answer_mode.record")', source)
+
+    def test_no_modeless_store_call_is_left(self):
+        source = _src("main.py")
+        self.assertNotIn("self._document_case_store()", source)
+        self.assertEqual(source.count("self._gov_answer_mode()"), 6)
+        # Одна из шести записей перенесена на две строки — поэтому сравнение
+        # идёт по тексту без пробелов и переносов.
+        joined = re.sub(r"\s+", "", source)
+        self.assertEqual(joined.count("self._document_case_store("
+                                      "self._gov_answer_mode())"), 6)
+
+    def test_the_answer_paths_are_mode_aware(self):
+        for name in ("_gov_answer_folder", "_gov_raw_answer_folder",
+                     "_gov_service_case", "_dossier_number"):
+            source = _method("main.py", "MainWindow", name)
+            self.assertIn("self._gov_answer_mode()", source,
+                          f"{name}: хранилище берётся без режима")
+
+    def test_the_render_path_is_mode_aware(self):
+        source = _method("main.py", "MainWindow", "_apply_gov_answer")
+        self.assertIn("self._document_case_store(self._gov_answer_mode())",
+                      source)
+
+    def test_main_requests_pin_the_mode(self):
+        source = _src("main.py")
+        self.assertEqual(source.count("mode=self._gov_mode,"), 4)
+
+    def test_form_requests_pin_the_mode(self):
+        # Шесть записей формы (документ, калибровка порядка, уточнение,
+        # адаптация и две заявки проверки) несут режим окна.
+        source = _src("postanovlenie_prokuror_ui.py")
+        self.assertEqual(source.count("                mode=self.mode,\n"), 6)
+
+    def test_the_mode_is_written_into_the_record(self):
+        source = _func(_src("pending_send.py"), "build_record")
+        self.assertIn('mode: str = ""', source)
+        self.assertIn('"mode": str(mode or "").strip().lower()', source)
+
+
+CHAINS = [{"title": "Вариант 1",
+           "steps": [{"n": 1, "title": "О возбуждении уголовного дела"},
+                     {"n": 2, "title": "Об истребовании видеофиксации"}]}]
+
+
+def _decree_case(number: str = "1", doc_base: str = "0001"):
+    """Дело надзорного режима — как `cases_decree/1/case.json` из выгрузки."""
+    case = gcase.GovCase(number=number, appeal_raw="Ситуация, установленная "
+                                                   "прокурором самостоятельно")
+    case.mode = gmodes.MODE_DECREE
+    case.numbering = dl.NEW_NUMBERING
+    case.doc_base = doc_base
+    case.apply_chains(CHAINS)
+    return case
+
+
+class DecreeFolderTests(unittest.TestCase):
+    """Папки надзорного режима: воспроизведение дефекта и проверка пути."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name) / "postanovleniya"
+        self.root.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_the_decree_case_is_invisible_to_the_review_store(self):
+        # Так и рождался дефект: дело №1 есть только в `cases_decree`, поэтому
+        # хранилище «Рассмотреть Обращение» возвращало None и материал уходил
+        # в прежнюю схему папок.
+        decree = gcase.GovCaseStore(self.root, mode=gmodes.MODE_DECREE)
+        review = gcase.GovCaseStore(self.root, mode=gmodes.MODE_REVIEW)
+        decree.save(_decree_case(), force=True)
+        self.assertIsNotNone(decree.find("1"))
+        self.assertIsNone(review.find("1"))
+        self.assertTrue((self.root / "cases_decree" / "1" / "case.json")
+                        .exists())
+
+    def test_the_saved_case_keeps_its_mode(self):
+        store = gcase.GovCaseStore(self.root, mode=gmodes.MODE_DECREE)
+        store.save(_decree_case(), force=True)
+        loaded = store.find("1")
+        self.assertEqual(loaded.mode, "decree")
+        self.assertTrue(gmodes.is_decree(loaded.case_mode()))
+
+    def test_wrapper_folder_is_the_decree_one(self):
+        store = gcase.GovCaseStore(self.root, mode=gmodes.MODE_DECREE)
+        self.assertEqual(store.appeal_folder("1").name,
+                         "Постановление прокурора №1")
+        review = gcase.GovCaseStore(self.root, mode=gmodes.MODE_REVIEW)
+        self.assertEqual(review.appeal_folder("1").name, "Обращение №1")
+
+    def test_answer_folder_follows_the_mode(self):
+        case = _decree_case()
+        base = dl.normalize_base(case.doc_base)
+        decree = dl.case_dir(self.root, case.number, base, mode="decree")
+        review = dl.case_dir(self.root, case.number, base, mode="review")
+        self.assertEqual(decree.parent.name, "Постановление прокурора №1")
+        self.assertEqual(decree.name, "0001")
+        self.assertEqual(review.parent.name, "Обращение №1")
+
+    def test_stage_folder_is_numbered_in_the_mode_numbering(self):
+        self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД",
+                                           mode="decree"),
+                         "Этап 1.1 — возбуждение УД")
+        self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД"),
+                         "Этап 2.1 — возбуждение УД")
+
+    def test_node_folder_of_the_decree_case(self):
+        case = _decree_case()
+        folder = gcase.node_folder(self.root, case, "2.1",
+                                   "О возбуждении уголовного дела")
+        parts = folder.relative_to(self.root).parts
+        self.assertEqual(parts[0], "Постановление прокурора №1")
+        self.assertEqual(parts[1], "0001")
+        self.assertTrue(parts[-1].startswith("Этап 1.1"))
+
+    def test_node_folder_guess_looks_into_the_decree_wrapper(self):
+        case = _decree_case()
+        gcase.node_folder(self.root, case, "2.1",
+                          "О возбуждении уголовного дела")
+        guess = gcase.node_folder_guess(self.root, case, "2.1", "0001-1")
+        parts = guess.relative_to(self.root).parts
+        self.assertEqual(parts[0], "Постановление прокурора №1")
+        self.assertEqual(parts[1], "0001")
+        self.assertTrue(parts[-1].startswith("Этап 1.1"))
+        self.assertNotIn("Обращение", str(guess))
+
+    def test_modeless_case_would_land_in_the_appeal_folder(self):
+        # Контрольный пример дефекта: без дела (case=None) путь строится по
+        # прежней схеме и даёт папку обращения.
+        folder = pdoc.doc_folder(self.root, "0001-2", "1")
+        self.assertIn("Обращение", folder.parent.name + folder.name)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 3: надпись ровно посередине промежутка
+# --------------------------------------------------------------------------- #
+
+class FeedbackCenterTests(unittest.TestCase):
+    """«обратная связь ds:insideofdead» — по центру свободного промежутка
+    (решение `feedback_center_gap`)."""
+
+    def setUp(self):
+        self.source = _method("main.py", "MainWindow", "_build_chrome_ui")
+
+    def test_two_equal_stretches_hug_the_label(self):
+        self.assertEqual(self.source.count("bottom_layout.addStretch(1)"), 2)
+        first = self.source.index("bottom_layout.addStretch(1)")
+        label = self.source.index("bottom_layout.addWidget(self.feedback_label)")
+        second = self.source.index("bottom_layout.addStretch(1)", first + 1)
+        self.assertLess(first, label)
+        self.assertLess(label, second)
+
+    def test_the_label_stays_between_status_and_prompt(self):
+        status = self.source.index("bottom_layout.addWidget(self.status_label)")
+        first = self.source.index("bottom_layout.addStretch(1)")
+        second = self.source.index("bottom_layout.addStretch(1)", first + 1)
+        prompt = self.source.index('QLabel("промт: —")')
+        dot = self.source.index("bottom_layout.addWidget(self.dot_label)")
+        self.assertLess(status, first)
+        self.assertLess(second, prompt)
+        self.assertLess(prompt, dot)
+
+    def test_the_old_single_stretch_is_gone(self):
+        self.assertNotIn("bottom_layout.addStretch()", self.source)
+
+    def test_the_text_and_visibility_rule_are_from_v82(self):
+        main = _src("main.py")
+        self.assertIn('FEEDBACK_LABEL_TEXT = "обратная связь ds:insideofdead"',
+                      main)
+        self.assertIn('FEEDBACK_STATUS_READY = "Готов к работе"', main)
+        source = _method("main.py", "MainWindow", "_update_feedback_label")
+        self.assertIn("FEEDBACK_STATUS_READY", source)
+        self.assertIn("label.setVisible(bool(ready))", source)
+
+    def test_status_is_still_updated_on_every_change(self):
+        source = _method("main.py", "MainWindow", "_set_status")
+        self.assertIn("self._update_feedback_label()", source)
+
+    def test_status_room_counts_the_label_only_when_visible(self):
+        source = _method("main.py", "MainWindow", "_status_room")
+        self.assertIn("feedback_label", source)
+        self.assertIn("isVisible()", source)
+
+    def test_the_label_is_plain_text(self):
+        # v82: не кнопка и не ссылка — v83 этого не меняет.
+        self.assertIn("NoTextInteraction", self.source)
+        self.assertIn("ArrowCursor", self.source)
+        self.assertIn("self.feedback_label.hide()", self.source)
+
+
+# --------------------------------------------------------------------------- #
+#  Промт 1.48
+# --------------------------------------------------------------------------- #
+
+class PromptReleaseTests(unittest.TestCase):
+    """Выпущен `promt 1.48.txt`; прежние промты не тронуты (`promt_148_full`)."""
+
+    def test_new_prompt_exists_and_is_a_copy_of_the_previous(self):
+        old, new = _prompt("promt 1.47.txt"), _prompt("promt 1.48.txt")
+        self.assertGreater(len(new), len(old))
+        self.assertIn("[1. ОРИЕНТАЦИЯ НА ШАБЛОН.TXT", new)
+        self.assertIn("Версия промта: 1.48.", new.splitlines()[0])
+        self.assertIn("Версия промта: 1.47.", old.splitlines()[0])
+
+    def test_previous_prompt_is_untouched(self):
+        old = _prompt("promt 1.47.txt")
+        self.assertIn("Версия промта: 1.47.", old.splitlines()[0])
+        self.assertIn("ИТОГОВОЕ ДЕЛО И РЕЖИМ НАДЗОРНОЙ ДЕЯТЕЛЬНОСТИ (v81)", old)
+        self.assertNotIn("ИСПРАВЛЕНИЯ v83", old)
+        # Действующим промтом выпуска становится 1.48; 1.47 остаётся в папке
+        # как история (правило НАВИГАЦИИ: промты прежних версий не трогать).
+        self.assertTrue((PROMPTS / "promt 1.46.txt").exists())
+
+    def test_the_v83_block_is_before_the_layer_boundary(self):
+        new = _prompt("promt 1.48.txt")
+        boundary = new.rindex("Далее правила проекта и нормативная база:")
+        block = new.index("ИСПРАВЛЕНИЯ v83")
+        self.assertLess(block, boundary)
+        # Всё, что было в 1.47, осталось на месте.
+        self.assertIn("ИТОГОВОЕ ДЕЛО И РЕЖИМ НАДЗОРНОЙ ДЕЯТЕЛЬНОСТИ (v81)", new)
+
+    def test_the_block_fixes_the_fib_header(self):
+        new = _prompt("promt 1.48.txt")
+        block = new[new.index("ИСПРАВЛЕНИЯ v83"):]
+        self.assertIn("FEDERAL INVESTIGATION BUREAU", block)
+        self.assertIn("DEPARTMENT OF JUSTICE", block)      # названо устаревшим
+        self.assertIn("устарел и не применяется", block)
+        self.assertIn("INTERNAL DISCIPLINE (ID)", block)
+        self.assertIn("FIB-ID-N", block)
+
+    def test_the_block_protects_the_form_values(self):
+        new = _prompt("promt 1.48.txt")
+        block = new[new.index("ИСПРАВЛЕНИЯ v83"):]
+        self.assertIn("ДОСЛОВНО", block)
+        self.assertIn("ATF", block)
+        self.assertIn("ACADEMY", block)
+        self.assertIn("LOS SANTOS POLICE DEPARTMENT", block)
+
+    def test_the_block_confirms_the_decree_folder(self):
+        new = _prompt("promt 1.48.txt")
+        block = new[new.index("ИСПРАВЛЕНИЯ v83"):]
+        self.assertIn("Постановление прокурора №N", block)
+        self.assertIn("Обращение №N", block)
+        self.assertIn("Этап 1.1", block)
+
+    def test_the_block_carries_the_ib_brief(self):
+        new = _prompt("promt 1.48.txt")
+        block = new[new.index("ИСПРАВЛЕНИЯ v83"):]
+        for mark in ("Intelligence Branch", "ст. 21.1", "ст. 21.2", "ст. 21.3",
+                     "ст. 21.4", "ст. 50 Процессуального кодекса",
+                     "НЕ СМЕШИВАЙ"):
+            self.assertIn(mark, block)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 4: анализ IB — документ без кода
+# --------------------------------------------------------------------------- #
+
+class IbAnalysisTests(unittest.TestCase):
+    """`АНАЛИЗ_IB.md` сдан, функция «Постановление IB» НЕ реализована
+    (решение `ib_analysis_doc`)."""
+
+    def setUp(self):
+        path = ROOT / "АНАЛИЗ_IB.md"
+        self.assertTrue(path.exists(), "нет АНАЛИЗ_IB.md")
+        self.text = path.read_text(encoding="utf-8")
+
+    def test_the_analysis_names_the_branch_and_its_articles(self):
+        for mark in ("Intelligence Branch", "Статья 21", "ст. 21.1",
+                     "ст. 21.2", "ст. 21.3", "ст. 21.4", "ст. 21.5"):
+            self.assertIn(mark, self.text)
+
+    def test_the_analysis_quotes_the_profile_law(self):
+        self.assertIn("О Федеральном Расследовательском Бюро штата Сан-Андреас",
+                      self.text)
+        self.assertIn("Процессуальный кодекс", self.text)
+        self.assertIn("О деятельности офиса Генерального прокурора", self.text)
+
+    def test_the_analysis_lists_the_decrees_of_the_branch(self):
+        for mark in ("о возбуждении уголовного дела",
+                     "о принятии дела к производству",
+                     "о выделении материалов в отдельное производство",
+                     "о соединении уголовных дел",
+                     "о приостановлении предварительного расследования",
+                     "о возобновлении предварительного расследования",
+                     "о привлечении лица в качестве обвиняемого",
+                     "о прекращении уголовного преследования",
+                     "вещественных доказательств",
+                     "об истребовании видеофиксации",
+                     "обязательство о явке"):
+            self.assertIn(mark, self.text)
+
+    def test_the_analysis_shows_the_limits_of_supervision(self):
+        for mark in ("LSCSD/LSPD", "обычный", "усиленный",
+                     "Офис Генерального Прокурора",
+                     "обвинительного заключения", "ст. 12.7", "ст. 17.6"):
+            self.assertIn(mark, self.text)
+
+    def test_the_analysis_contrasts_with_the_prosecutor(self):
+        self.assertIn("Чем постановления IB отличаются от прокурорских",
+                      self.text)
+        self.assertIn("OFFICE OF THE ATTORNEY GENERAL", self.text)
+        self.assertIn("FEDERAL INVESTIGATION BUREAU", self.text)
+
+    def test_the_analysis_offers_but_does_not_implement(self):
+        self.assertIn("не реализовано", self.text)
+        self.assertIn("FIB-IB-N", self.text)
+        self.assertIn("Открытые вопросы к пользователю", self.text)
+
+    def test_no_ib_mode_in_the_code(self):
+        self.assertEqual(sorted(gmodes.PROFILES), ["decree", "review"])
+        self.assertFalse(hasattr(gmodes, "MODE_IB"))
+        self.assertEqual(gmodes.cases_dir("ib"), "cases")   # неизвестный → review
+        self.assertNotIn("cases_ib", _src("gov_modes.py"))
+
+    def test_no_ib_document_in_the_menus(self):
+        import documents_menu as dmenu
+        keys = [str(row.get("key") or "") for row in dmenu.organizations()]
+        self.assertIn("fib", keys)
+        self.assertNotIn("ib", keys)
+        self.assertEqual([row["label"] for row in dmenu.documents_of("fib")],
+                         ["Постановление ID"])
+        self.assertNotIn("Постановление IB", _src("documents_menu.py"))
+        self.assertNotIn("Постановление IB", _src("postanovlenie_data.py"))
+
+    def test_the_fib_profile_is_not_the_branch(self):
+        # «Постановление ID» остаётся дисциплинарным контуром FIB.
+        profile = pdoc.department("FIB")
+        self.assertEqual(profile.podrazdelenie, "INTERNAL DISCIPLINE (ID)")
+        self.assertNotIn("INTELLIGENCE", profile.podrazdelenie.upper())
+
+
+# --------------------------------------------------------------------------- #
+#  Наблюдения выгрузки (вне ТЗ, без правок кода)
+# --------------------------------------------------------------------------- #
+
+class DumpObservationTests(unittest.TestCase):
+    """Что проверено по выгрузке «Постановление_83.7z» и осталось как есть."""
+
+    def test_the_trial_gate_events_are_the_same(self):
+        # В сессии 20261208-020941 триал-гейт v82 отработал: `trial.allowed`,
+        # `days_left=30`. Поведение не меняется, кроме даты выпуска.
+        source = _func(_src("trial_gate.py"), "verdict")
+        self.assertIn("allowed", source)
+        self.assertIn("days_left", source)
+
+    def test_the_soft_fresh_chat_of_v82_is_untouched(self):
+        source = _method("main.py", "MainWindow", "_fresh_chat_reload_page")
+        self.assertIn("reload", source.lower())
+
+    def test_the_dossier_stays_html_only(self):
+        source = _src("dossier.py")
+        self.assertIn("stamp_data_uri", source)
+        main = _src("main.py")
+        self.assertNotIn("render_dossier_png(", main)
