@@ -2230,19 +2230,21 @@ def restore_user_rekvizites(answer, request) -> list:
         return changes
     profile = department(getattr(answer, "department", "")
                          or getattr(request, "department", ""))
-    for field in ("vedomstvo", "podrazdelenie"):
-        wanted = _clean(request.get(field))
-        got = _clean(answer.get(field))
+    # Переменная названа `key`, а не `field`: имя `field` в модуле занято
+    # импортом `from dataclasses import field` (pyflakes: shadowed import).
+    for key in ("vedomstvo", "podrazdelenie"):
+        wanted = _clean(request.get(key))
+        got = _clean(answer.get(key))
         if not wanted or not got or got == wanted:
             continue
-        standard = _clean(getattr(profile, field, ""))
+        standard = _clean(getattr(profile, key, ""))
         if wanted.upper() == standard.upper():
             # Заявка стандартная: ответ ИИ остаётся как есть (решение
             # `fib_guard`) — событие нужно, чтобы расхождение было видно.
-            changes.append((field, got, got, False))
+            changes.append((key, got, got, False))
             continue
-        answer.set(field, wanted)
-        changes.append((field, got, wanted, True))
+        answer.set(key, wanted)
+        changes.append((key, got, wanted, True))
     return changes
 
 

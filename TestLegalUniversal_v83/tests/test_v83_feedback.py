@@ -31,6 +31,7 @@ PyQt6 в окружении нет, поэтому GUI-проверки веду
 import ast
 import pathlib
 import re
+import tarfile
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -138,6 +139,32 @@ class ReleaseMarksTests(unittest.TestCase):
         for mark in ("Пункт 1", "Пункт 2", "Пункт 3", "Пункт 4",
                      "FEDERAL INVESTIGATION BUREAU", "promt 1.48.txt"):
             self.assertIn(mark, text)
+
+
+    def test_readme_carries_the_run_count_and_the_archive(self):
+        text = _src("README.md")
+        self.assertIn("Ran 2444", text)
+        self.assertIn("TestLegalUniversal_v83_полная_версия.tar.gz", text)
+        self.assertIn("АНАЛИЗ_IB.md", text)
+        self.assertIn("ИСПРАВЛЕНИЯ_v83.md", text)
+
+    def test_release_archive_lies_in_the_answer_folder(self):
+        # Правило v82 п.9 (`request_answer_folders`): результат — одним
+        # архивом в «Ответ», прежний архив удаляется.
+        archive = REPO / "Ответ" / \
+            "TestLegalUniversal_v83_полная_версия.tar.gz"
+        if not archive.is_file():
+            self.skipTest("архив выпуска ещё не собран")
+        with tarfile.open(archive) as pack:
+            names = pack.getnames()
+        prefix = "TestLegalUniversal_v83/"
+        self.assertTrue(any(name.startswith(prefix) for name in names))
+        self.assertFalse(any("data/law_base" in name for name in names))
+        for required in ("АНАЛИЗ_IB.md", "ИСПРАВЛЕНИЯ_v83.md", "README.md",
+                         "tests/test_v83_feedback.py"):
+            self.assertIn(prefix + required, names)
+        old = REPO / "Ответ" / "TestLegalUniversal_v82_полная_версия.tar.gz"
+        self.assertFalse(old.exists(), "папка «Ответ» не очищена от архива v82")
 
 
 class TrialTermTests(unittest.TestCase):
