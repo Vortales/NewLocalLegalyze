@@ -669,9 +669,15 @@ class StatusLineMovedTests(unittest.TestCase):
 
     def test_status_is_left_of_the_prompt_label(self):
         main = _src(MAIN)
+        # v83 (пункт 3 «Обратная связь.docx», решение `feedback_center_gap`):
+        # прежнее ОДИНОЧНОЕ растягивание `addStretch()` между статусом и
+        # «промт: …» отменено — теперь их два равных, по бокам надписи
+        # «обратная связь ds:insideofdead», чтобы она стояла ровно посередине
+        # промежутка. Порядок «статус → середина → промт → кружок» прежний;
+        # пин переписан под новое правило, код не откатывается.
         self.assertLess(main.index("bottom_layout.addWidget(self.status_label)"),
-                        main.index("bottom_layout.addStretch()"))
-        self.assertLess(main.index("bottom_layout.addStretch()"),
+                        main.index("bottom_layout.addStretch(1)"))
+        self.assertLess(main.index("bottom_layout.addStretch(1)"),
                         main.index("bottom_layout.addWidget(self.prompt_label)"))
         self.assertLess(main.index("bottom_layout.addWidget(self.prompt_label)"),
                         main.index("bottom_layout.addWidget(self.dot_label)"))

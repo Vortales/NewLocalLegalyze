@@ -131,7 +131,10 @@ class TrialGateTests(unittest.TestCase):
                                source="pin", fetch=False)
         self.assertTrue(got["allowed"])
         self.assertEqual(got["source"], "pin")
-        self.assertEqual(got["release"], date(2026, 12, 7))
+        # v83 (решение `release_date_1208`): дата выпуска поднята вместе с
+        # версией — 08.12.2026, срок тестовой версии до 07.01.2027. Правило v82
+        # «дата выпуска поднимается каждым выпуском» сохранено, значение новое.
+        self.assertEqual(got["release"], date(2026, 12, 8))
 
     def test_world_time_has_no_local_clock(self):
         source = _func(_src("trial_gate.py"), "world_time")
@@ -676,12 +679,20 @@ class FeedbackLabelTests(unittest.TestCase):
         status_at = self.chrome.index("bottom_layout.addWidget(self.status_label)")
         feedback_at = self.chrome.index(
             "bottom_layout.addWidget(self.feedback_label)")
-        stretch_at = self.chrome.index("bottom_layout.addStretch()")
+        # v83 (пункт 3 «Обратная связь.docx», решение `feedback_center_gap`):
+        # одиночное растягивание справа от надписи отменено — их два равных, по
+        # бокам, поэтому надпись стоит ровно посередине промежутка между
+        # «Готов к работе» и «промт: …». Порядок «статус → надпись → промт»
+        # прежний; пин переписан, код не откатывается.
+        stretch_before = self.chrome.index("bottom_layout.addStretch(1)")
+        stretch_after = self.chrome.index("bottom_layout.addStretch(1)",
+                                          stretch_before + 1)
         prompt_at = self.chrome.index(
             "bottom_layout.addWidget(self.prompt_label)")
-        self.assertLess(status_at, feedback_at)
-        self.assertLess(feedback_at, stretch_at)
-        self.assertLess(stretch_at, prompt_at)
+        self.assertLess(status_at, stretch_before)
+        self.assertLess(stretch_before, feedback_at)
+        self.assertLess(feedback_at, stretch_after)
+        self.assertLess(stretch_after, prompt_at)
 
     def test_label_is_plain_text_and_not_clickable(self):
         self.assertIn("Qt.TextInteractionFlag.NoTextInteraction", self.chrome)

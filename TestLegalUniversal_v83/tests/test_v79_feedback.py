@@ -607,7 +607,15 @@ class ProsecutorProfileUntouchedTests(unittest.TestCase):
         title_now = 'f"{caption} · {self._case_ref()}"'
         title_v78 = 'f"{caption} · Обращение №{self.case.number}"'
         self.assertIn(title_now, current)
+        # v83 (пункт 2 «Обратная связь.docx», решение `decree_answer_mode`):
+        # третья разрешённая разница — режим окна в записи отложенной отправки
+        # (`pending_send.mode`): по нему разбор ответа ищет дело в СВОЁМ
+        # хранилище (`cases_decree`, а не `cases`), поэтому материал надзорного
+        # режима больше не уезжает в «Обращение №1». Строка `mode=self.mode,`
+        # добавлена в шесть вызовов `build_record` профиля; всё остальное в
+        # профиле по-прежнему обязано совпадать с v78 побайтово.
         normalized = (current.replace(", mode=self.mode", "")
+                      .replace("                mode=self.mode,\n", "")
                       .replace(title_now, title_v78))
         self.assertEqual(normalized,
                          _code(previous.read_text(encoding="utf-8"),

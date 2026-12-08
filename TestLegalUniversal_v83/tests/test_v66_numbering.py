@@ -731,7 +731,9 @@ class VersionTests(unittest.TestCase):
         # `ИСПРАВЛЕНИЯ_v77.md`, 2.32.0 — `test_v76_feedback.py`, 2.31.0 —
         # `test_v75_feedback.py`. Точки в регулярке экранированы: при bump
         # версии эта строка меняется вместе с остальными отметками.
-        self.assertRegex(_src("config.py"), r'CURRENT_VERSION = "2\.38\.0"')
+        # v83: точки в регулярке экранированы, поэтому обычный bump строки
+        # `2.38.0` её не задевает — номер поднят здесь вручную.
+        self.assertRegex(_src("config.py"), r'CURRENT_VERSION = "2\.39\.0"')
         self.assertIn("universal-embedded-v83", _src("diagnostics.py"))
         self.assertIn('release="universal-embedded-v83"',
                       _src("native_browser.py"))
