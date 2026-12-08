@@ -244,30 +244,44 @@ def stage_dir(root, case_number, base, kind, letter: str = "",
     return target
 
 
-def stage_caption(kind) -> str:
+def stage_caption(kind, mode: str = "") -> str:
     """Короткая подпись этапа для имени файла: «Этап 1», «Этап 2.1», «Этап 3».
 
-    Метка по существу («принятие», «истребование») входит в ИМЯ ПАПКИ; в имени
-    файла остаётся только номер и этап — ровно как в согласованной схеме:
+    Метка по существу («принятие», «истребование») входит в ИМЯ ПАПКИ; в имя
+    файла остаётся только номер и этап — ровно как в согласованной схеме
     `0001-1 — Этап 1 — стр. 1.png`.
+
+    v83 (решение пользователя `file_stem_mode`): подпись печатается в
+    нумерации РЕЖИМА (`gov_modes.node_display`). В постановлении прокурора
+    этапа решения по обращению нет, поэтому подэтап цепочки по существу —
+    «Этап 1.1»: имя файла согласовано с именем папки («Этап 1.1 —
+    возбуждение УД»). Раньше папка была режимной (v80), а файл — нет, и в
+    одной папке лежали «Этап 1.1 — …» и «0001-2 — Этап 2.1 — стр. 1.png».
+    Хранение узла не меняется: внутри дела это по-прежнему «2.N», дела
+    прежних выпусков читаются как прежде.
     """
     text = str(kind or "").strip()
     step = node_step(text)
     if step:
-        return f"Этап 2.{step}"
+        return "Этап " + modes.node_display(mode, f"2.{step}")
     if text == "3":
         return "Этап 3"
     return "Этап 1"
 
 
-def file_stem(number, kind, step_label: str = "") -> str:
+def file_stem(number, kind, step_label: str = "", mode: str = "") -> str:
     """Имя документа без страниц: «0001-2 — Этап 2.1».
 
     `step_label` принят для совместимости вызовов, но в имя файла не попадает:
     согласованный вид — `0001-2 — Этап 2.1 — стр. 1.png`, а метка подэтапа
     («истребование») живёт в имени папки.
+
+    v83 (`file_stem_mode`): `mode` — режим дела, по нему этап печатается в
+    нумерации окна (`stage_caption`): в постановлении прокурора то же имя
+    выглядит как `0001-2 — Этап 1.1 — стр. 1.png`.
     """
-    return _safe(f"{number} — {stage_caption(kind)}", "постановление")
+    return _safe(f"{number} — {stage_caption(kind, mode=mode)}",
+                 "постановление")
 
 
 def page_name(stem, page: int) -> str:
@@ -318,7 +332,8 @@ def node_of_folder(name: str) -> str:
         else str(match.group(1))
 
 
-def documents_on_disk(root, case_number, base: str = "") -> list:
+def documents_on_disk(root, case_number, base: str = "",
+                      mode: str = "") -> list:
     """Постановления обращения по файлам, которые УЖЕ лежат на диске (v67, п.4).
 
     Замечание пользователя (п.4 обратной связи 66v): «Необходимо
@@ -336,6 +351,16 @@ def documents_on_disk(root, case_number, base: str = "") -> list:
     страницы — `*.png` в ней. Папка «Архив» пропускается: в ней прежние
     версии, а не действующие постановления.
 
+    v83 (решение пользователя `decree_wording`, пункт 5 «Дополнение.txt»):
+    `mode` — режим дела. У постановления прокурора папка называется
+    «Постановление прокурора №N» (`gov_modes.folder_prefix`), а прежний
+    обход «Обращение №N» находил только материал, уехавший туда по дефекту
+    хранилища без режима (пункт 2 того же задания): после его исправления
+    окно «Постановления» в надзорном режиме осталось бы пустым. Узел в
+    словаре возвращается ВНУТРЕННИМ (`modes.node_internal`): папка
+    называется «Этап 1.1 — …», а форма сравнивает его со своим активным
+    узлом «2.1» (`_docs_preferred_row`).
+
     Возвращает список словарей: `caption`, `node`, `number`, `folder`, `pages`
     (страницы отсортированы по «стр. N»).
     """
@@ -345,7 +370,7 @@ def documents_on_disk(root, case_number, base: str = "") -> list:
         # Дело ещё не выбрано: показывать постановления чужого обращения нельзя.
         return found
     try:
-        appeal = Path(root) / f"Обращение №{number}"
+        appeal = Path(root) / f"{modes.folder_prefix(mode)}{number}"
         start = appeal / _safe(base, "б-н") if str(base or "").strip() else appeal
         if not start.is_dir():
             return found
@@ -372,7 +397,7 @@ def documents_on_disk(root, case_number, base: str = "") -> list:
                 caption = f"{caption} · корень дела"
             found.append({
                 "caption": caption,
-                "node": node_of_folder(stage.name),
+                "node": modes.node_internal(mode, node_of_folder(stage.name)),
                 "number": number,
                 "folder": stage,
                 "pages": pages,

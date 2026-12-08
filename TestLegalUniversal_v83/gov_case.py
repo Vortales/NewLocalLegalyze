@@ -349,8 +349,11 @@ def node_stem(case: "GovCase", kind, doc_number: str = "",
         number = dl.normalize_base(case.doc_base)
         index = int((case.doc_index_table() or {}).get(str(kind)) or 0) or \
             dl.canonical_index(kind, len(case.current_plan() or []))
+        # v83 (`file_stem_mode`): имя постановления печатается в нумерации
+        # режима — «0001-2 — Этап 1.1» в постановлении прокурора.
         return dl.file_stem(dl.document_number(number, index), kind,
-                            node_step_label(case, kind) or doc_type_slug(doc_type))
+                            node_step_label(case, kind) or doc_type_slug(doc_type),
+                            mode=case.case_mode() if case is not None else "")
     stage_kind = stage_kind_for_node(str(kind or ""))
     return stage_stem(doc_number or getattr(case, "number", ""),
                       case.stage_number(stage_kind) if case is not None else 1,
@@ -2873,8 +2876,9 @@ def node_request(case: GovCase, kind, prosecutor: str = "") -> str:
                 current = item
                 break
         total = len(case.work_plan or [])
-        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу 2.{step} из "
-                     f"{total} — «{current.get('title', '')}».")
+        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу "
+                     f"{_shown(case, f'2.{step}')} из {total} — "
+                     f"«{current.get('title', '')}».")
         if current.get("why"):
             lines.append(f"ЗАЧЕМ ЭТОТ ПОДЭТАП: {current.get('why')}")
         lines.append(f"ВАРИАНТ ЦЕПОЧКИ: {case.work_letter} — "
@@ -2948,6 +2952,79 @@ def _facts_lines(case: GovCase, meta: dict) -> list:
             facts]
 
 
+# --------------------------------------------------------------------------- #
+#  v83 (пункт 5 «Дополнение.txt», решение пользователя `decree_wording` =
+#  gui_and_request): формулировки заявок в языке режима
+# --------------------------------------------------------------------------- #
+#
+# В постановлении прокурора нет обращения, нет этапа решения по обращению и нет
+# этапа итога: цепочка постановлений по существу показана как «Этап 1», а её
+# подэтапы — «1.1», «1.2», … (пункт 4.1 обратной связи v80, `gov_modes
+# .node_display`). Заявка, которая уходила ИИ из этого окна, говорила обратное:
+# «подэтап 2.1 из 4», «остаток цепочки этапа 2», «итоговым решением по
+# обращению», «служебного блока проверки обращения» — выгрузка
+# «Запрос/20261208-021840-3672-e1044d.7z», файл «Заявка (постановление
+# этапа).txt».
+#
+# ПЕРВУЮ строку заявки эти правки НЕ трогают: по ней промт определяет, что
+# прислал клиент («ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап …) — ДОКУМЕНТ»,
+# «ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ …», «ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2»,
+# «ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2»). О соответствии нумерации промт
+# предупреждён отдельной строкой раздела «СВЕДЕНИЯ ПО ДЕЛУ» и пунктом блока
+# v83 (промт 1.48).
+
+
+def _decree(case) -> bool:
+    """Дело надзорного режима (постановление прокурора)?"""
+    return modes.is_decree(case.case_mode() if case is not None else "")
+
+
+def _shown(case, kind) -> str:
+    """Номер узла в нумерации окна: «2.1» → «1.1» в постановлении прокурора."""
+    return ogp_stages.shown_kind(case, kind)
+
+
+def _chain_of(case) -> str:
+    """Родительный падеж: «этапа 2» / «цепочки постановлений по существу»."""
+    return ("цепочки постановлений по существу" if _decree(case)
+            else "этапа 2")
+
+
+def _final_word(case) -> str:
+    """Чем заканчивается работа по делу: «итог этапа 3» / «итоговое дело»."""
+    return "итоговое дело" if _decree(case) else "итог этапа 3"
+
+
+def _check_word(case) -> str:
+    """Служебный блок проверки: «проверки обращения» / «проверки ситуации»."""
+    return "проверки ситуации" if _decree(case) else "проверки обращения"
+
+
+def _chains_of(case) -> str:
+    """«цепочки этапа 2» / «цепочки постановлений» (список служебных блоков)."""
+    return "цепочки постановлений" if _decree(case) else "цепочки этапа 2"
+
+
+def _variants_of(case) -> str:
+    """«цепочек-вариантов этапа 2» / «цепочек-вариантов постановлений»."""
+    return ("цепочек-вариантов постановлений" if _decree(case)
+            else "цепочек-вариантов этапа 2")
+
+
+def _plan_header(case) -> str:
+    """Заголовок раздела текущего порядка в заявке адаптации."""
+    return ("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ"
+            if _decree(case) else "ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2")
+
+
+def _plan_rows(case, steps, done: bool) -> str:
+    """«УЖЕ ВЫНЕСЕНО ПО ДЕЛУ» / «ОСТАЛОСЬ ПО ПЛАНУ» в нумерации окна."""
+    rows = [f"{_shown(case, '2.' + str(int(step.get('n') or 0)))}) "
+            f"{step.get('title', '')}" for step in (steps or [])
+            if bool(step.get("done")) is bool(done)]
+    return "; ".join(rows)
+
+
 def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
     """Заявка кнопки «Сформировать»: ДОКУМЕНТ по узлу (v64).
 
@@ -3004,8 +3081,9 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
                 current = item
                 break
         total = len(case.work_plan or [])
-        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу 2.{step} из "
-                     f"{total} — «{current.get('title', '')}».")
+        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу "
+                     f"{_shown(case, f'2.{step}')} из {total} — "
+                     f"«{current.get('title', '')}».")
         if current.get("why"):
             lines.append(f"ЗАЧЕМ ЭТОТ ПОДЭТАП: {current.get('why')}")
         # v72 (решения пользователя `chain_kind` + `full_list`): шаг цепочки
@@ -3021,16 +3099,17 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
             lines.append(warrant_law.warrant_request_block())
         lines.append(f"ВАРИАНТ ЦЕПОЧКИ: {case.work_letter} — "
                      f"{case.active_chain().get('title', '')}")
-        done = [f"2.{int(s.get('n') or 0)}) {s.get('title', '')}"
-                for s in case.work_plan or [] if s.get("done")]
+        done = _plan_rows(case, case.work_plan, True)
         if done:
-            lines.append("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: " + "; ".join(done))
-        rest = [f"2.{int(s.get('n') or 0)}) {s.get('title', '')}"
-                for s in case.work_plan or [] if not s.get("done")]
+            lines.append("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: " + done)
+        rest = _plan_rows(case, case.work_plan, False)
         if rest:
-            lines.append("ОСТАЛОСЬ ПО ПЛАНУ: " + "; ".join(rest))
-        lines.append("Вынеси РОВНО этот документ и не подменяй его итоговым "
-                     "решением по обращению. В резолюции однозначно скажи, "
+            lines.append("ОСТАЛОСЬ ПО ПЛАНУ: " + rest)
+        lines.append("Вынеси РОВНО этот документ и не подменяй его "
+                     + ("иным постановлением или итоговым решением по делу. "
+                        if _decree(case) else
+                        "итоговым решением по обращению. ")
+                     + "В резолюции однозначно скажи, "
                      "выполнен ли подэтап или нет: по этой фразе клиент "
                      "определит итог шага.")
         # v68 (решение пользователя `smart`): остаток адаптивной цепочки
@@ -3043,12 +3122,12 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
         if reason:
             lines.append("АДАПТАЦИЯ ЦЕПОЧКИ (повод: " + reason + "). Сначала "
                          "верни постановление этого подэтапа, а затем — если по "
-                         "сведениям дела остаток цепочки этапа 2 нужно "
-                         "изменить — блок нового порядка этапа 2 (маркеры из "
-                         "промта, как при калибровке порядка). Выполненные "
-                         "подэтапы не трогай и сохрани их названия дословно "
-                         "первыми шагами. Если порядок менять не нужно — блока "
-                         "плана не добавляй.")
+                         f"сведениям дела остаток {_chain_of(case)} нужно "
+                         f"изменить — блок нового порядка {_chain_of(case)} "
+                         "(маркеры из промта, как при калибровке порядка). "
+                         "Выполненные подэтапы не трогай и сохрани их названия "
+                         "дословно первыми шагами. Если порядок менять не "
+                         "нужно — блока плана не добавляй.")
     else:
         lines.append("ЗАДАЧА: прими ИТОГОВОЕ решение по обращению (этап 3).")
         lines.append("Вид завершения выбери сам по смыслу обращения, решения "
@@ -3070,9 +3149,9 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
     lines.append("")
     lines.append("Ответь ОДНИМ блоком постановления: поля документа, "
                  "мотивировочная часть и резолюция с нумерованными пунктами. "
-                 "Служебные блоки (проверка обращения, цепочки этапа 2, "
-                 "рекомендации прокурору) уже получены ранее — в этом ответе "
-                 "их повторять не нужно.")
+                 f"Служебные блоки ({_check_word(case)}, {_chains_of(case)}, "
+                 "рекомендации прокурору) уже получены "
+                 "ранее — в этом ответе их повторять не нужно.")
     lines.append("")
     lines.append(doc_placeholder())
     return "\n".join(lines).rstrip() + "\n"
@@ -3113,7 +3192,7 @@ def reorder_request(case: GovCase, prosecutor: str = "") -> str:
     lines.append("")
     lines.append("Выполненные подэтапы не меняй — они уже закрыты "
                  "постановлениями. Пересобери оставшийся порядок так, чтобы он "
-                 "был законным и рабочим, и подстрой под него итог этапа 3. "
+                 f"был законным и рабочим, и подстрой под него {_final_word(case)}. "
                  "Верни новый порядок отдельным блоком (маркеры заданы в "
                  "промте): название подэтапа и через тире — зачем он нужен.")
     return "\n".join(lines).rstrip() + "\n"
@@ -3159,8 +3238,8 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
             title = str(item.get("title", "") or "")
             break
     where = ("итоговое решение по обращению (этап 3)" if etap == 3
-             else f"постановление подэтапа 2.{step} из {len(plan)}"
-                  + (f" — «{title}»" if title else ""))
+             else f"постановление подэтапа {_shown(case, f'2.{step}')} из "
+                  f"{len(plan)}" + (f" — «{title}»" if title else ""))
     lines: list = [
         f"ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ (этап {kind}, раунд {label}) "
         "— ВОПРОСЫ ПРОКУРОРУ",
@@ -3170,7 +3249,7 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
     lines.append("")
     lines.append(f"ЗАДАЧА: задай прокурору вопросы, без ответов на которые "
                  f"{where} нельзя вынести верно и нельзя правильно определить "
-                 "дальнейший порядок этапа 2.")
+                 f"дальнейший порядок {_chain_of(case)}.")
     lines.append("Документ в этом ответе НЕ нужен: постановление этого этапа "
                  "уже вынесено (первый слой подэтапа). Нужны только вопросы.")
     if rounds:
@@ -3222,36 +3301,34 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
                  "юридическими последствиями, а не между словами;")
     lines.append("6) между заголовком блока и его концом не печатай ничего "
                  "кроме вопросов и их вариантов: ни постановления, ни "
-                 "служебного блока проверки обращения, ни цепочек-вариантов "
-                 "этапа 2, ни рекомендаций прокурору.")
+                 f"служебного блока {_check_word(case)}, ни "
+                 f"{_variants_of(case)}, ни рекомендаций прокурору.")
     reason = ogp_stages.adaptive_reason(case)
     if reason and etap == 2:
         lines.append("")
         lines.append("АДАПТАЦИЯ ЦЕПОЧКИ (повод: " + reason + "). Оцени, нужно "
-                     "ли по этим сведениям изменить ОСТАТОК цепочки этапа 2. "
+                     f"ли по этим сведениям изменить ОСТАТОК {_chain_of(case)}. "
                      "Если нужно — после блока вопросов верни новый порядок "
-                     "этапа 2 тем же блоком плана, что и при калибровке "
-                     "порядка (маркеры из промта): выполненные подэтапы не "
-                     "трогай и сохрани их названия дословно первыми шагами, "
-                     "дальше — только то, что действительно нужно по "
-                     "установленным обстоятельствам. Если порядок менять не "
-                     "нужно — блока плана не добавляй.")
+                     f"{_chain_of(case)} тем же блоком плана, что и при "
+                     "калибровке порядка (маркеры из промта): выполненные "
+                     "подэтапы не трогай и сохрани их названия дословно "
+                     "первыми шагами, дальше — только то, что действительно "
+                     "нужно по установленным обстоятельствам. Если порядок "
+                     "менять не нужно — блока плана не добавляй.")
     else:
         lines.append("")
-        lines.append("Порядок этапа 2 в этом ответе не меняй: блока плана не "
-                     "нужно (пересборку прокурор запросит отдельной кнопкой, "
-                     "когда она понадобится).")
+        lines.append(f"Порядок {_chain_of(case)} в этом ответе не меняй: "
+                     "блока плана не нужно (пересборку прокурор запросит "
+                     "отдельной кнопкой, когда она понадобится).")
     lines.append("")
     lines.append(ogp_stages.context_block(case, kind))
     if etap == 2:
-        done = [f"2.{int(s.get('n') or 0)}) {s.get('title', '')}"
-                for s in plan if s.get("done")]
+        done = _plan_rows(case, plan, True)
         if done:
-            lines.append("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: " + "; ".join(done))
-        rest = [f"2.{int(s.get('n') or 0)}) {s.get('title', '')}"
-                for s in plan if not s.get("done")]
+            lines.append("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: " + done)
+        rest = _plan_rows(case, plan, False)
         if rest:
-            lines.append("ОСТАЛОСЬ ПО ПЛАНУ: " + "; ".join(rest))
+            lines.append("ОСТАЛОСЬ ПО ПЛАНУ: " + rest)
     user_input = str(node.get("input", "") or "").strip()
     if user_input:
         lines.append("")
@@ -3260,10 +3337,10 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
     lines.extend(_facts_lines(case, stage_meta(
         _normalize_stage_kind("measure" if etap == 2 else "close"))))
     lines.append("")
-    lines.append("Постановлений, служебного блока проверки обращения, "
-                 "цепочек-вариантов этапа 2 и рекомендаций прокурору в этом "
-                 "ответе не нужно — только блок вопросов (и, если есть повод, "
-                 "блок нового порядка этапа 2).")
+    lines.append(f"Постановлений, служебного блока {_check_word(case)}, "
+                 f"{_variants_of(case)} и рекомендаций "
+                 "прокурору в этом ответе не нужно — только блок вопросов (и, "
+                 f"если есть повод, блок нового порядка {_chain_of(case)}).")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -3281,7 +3358,7 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
         lines.append(f"Прокурор: {prosecutor}")
     lines.append("")
     lines.append(ogp_stages.context_block(case, ""))
-    lines.append("ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2 (вариант "
+    lines.append(f"{_plan_header(case)} (вариант "
                  f"{case.work_letter} — {chain.get('title', '')}):")
     for step in case.current_plan() or []:
         number = int(step.get("n") or 0)
@@ -3295,18 +3372,19 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
     if reason:
         lines.append("ПОВОД ПЕРЕСОБРАТЬ ОСТАТОК: " + reason)
         lines.append("")
-    lines.append("ЗАДАЧА: по сведениям дела пересобери ОСТАТОК цепочки этапа 2 "
-                 "так, чтобы он был законным и рабочим. Выполненные подэтапы не "
-                 "меняй — они уже закрыты постановлениями: сохрани их названия "
-                 "дословно первыми шагами. Дальше оставь только то, что "
-                 "действительно нужно по установленным обстоятельствам: лишний "
-                 "шаг убери, недостающий добавь, этап 3 подстрой под новый "
+    lines.append(f"ЗАДАЧА: по сведениям дела пересобери ОСТАТОК "
+                 f"{_chain_of(case)} так, чтобы он был законным и рабочим. "
+                 "Выполненные подэтапы не меняй — они уже закрыты "
+                 "постановлениями: сохрани их названия дословно первыми "
+                 "шагами. Дальше оставь только то, что действительно нужно по "
+                 "установленным обстоятельствам: лишний шаг убери, "
+                 f"недостающий добавь, {_final_word(case)} подстрой под новый "
                  "порядок.")
-    lines.append("Ответь ТОЛЬКО блоком плана этапа 2 (маркеры из промта, как "
-                 "при калибровке порядка): нумерованные строки «название "
-                 "подэтапа — зачем он нужен». Постановлений, служебного блока "
-                 "проверки обращения, цепочек-вариантов и рекомендаций в этом "
-                 "ответе не нужно.")
+    lines.append(f"Ответь ТОЛЬКО блоком плана {_chain_of(case)} (маркеры из "
+                 "промта, как при калибровке порядка): нумерованные строки "
+                 "«название подэтапа — зачем он нужен». Постановлений, "
+                 f"служебного блока {_check_word(case)}, цепочек-вариантов и "
+                 "рекомендаций в этом ответе не нужно.")
     # v71 (решение пользователя `tolerant_plus_sample_plus_retry`): в выгрузке
     # «Постановление_70.7z» единственная заявка адаптации получила ответ с
     # заголовком «ПЛАН ЭТАПА 2» БЕЗ «===» и четырьмя строками БЕЗ нумерации
@@ -3331,7 +3409,7 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
                  "«3.» … номера подряд, без пропусков), весь шаг — в одной "
                  "строке, без переносов;")
     lines.append("3) выполненные подэтапы идут первыми, их названия — дословно "
-                 "из раздела «ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2» выше;")
+                 f"из раздела «{_plan_header(case)}» выше;")
     lines.append("4) ничего, кроме этого блока, в ответе не печатай.")
     return "\n".join(lines).rstrip() + "\n"
 

@@ -44,6 +44,8 @@ import config  # noqa: E402
 import doc_layout as dl  # noqa: E402
 import gov_case as gcase  # noqa: E402
 import gov_modes as gmodes  # noqa: E402
+import ogp_chain as ochain  # noqa: E402
+import ogp_stages as stages  # noqa: E402
 import pending_send as psend  # noqa: E402
 import postanovlenie_data as pdoc  # noqa: E402
 import trial_gate  # noqa: E402
@@ -137,16 +139,19 @@ class ReleaseMarksTests(unittest.TestCase):
         self.assertTrue(path.exists(), "нет ИСПРАВЛЕНИЯ_v83.md")
         text = path.read_text(encoding="utf-8")
         for mark in ("Пункт 1", "Пункт 2", "Пункт 3", "Пункт 4",
-                     "FEDERAL INVESTIGATION BUREAU", "promt 1.48.txt"):
+                     "Пункт 5", "FEDERAL INVESTIGATION BUREAU",
+                     "promt 1.48.txt"):
             self.assertIn(mark, text)
 
 
     def test_readme_carries_the_run_count_and_the_archive(self):
         text = _src("README.md")
-        self.assertIn("Ran 2444", text)
+        # Счётчик поднят пунктом 5 «Дополнение.txt»: 2444 → 2489 (+45 пинов).
+        self.assertIn("Ran 2489", text)
         self.assertIn("TestLegalUniversal_v83_полная_версия.tar.gz", text)
         self.assertIn("АНАЛИЗ_IB.md", text)
         self.assertIn("ИСПРАВЛЕНИЯ_v83.md", text)
+        self.assertIn("ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md", text)
 
     def test_release_archive_lies_in_the_answer_folder(self):
         # Правило v82 п.9 (`request_answer_folders`): результат — одним
@@ -160,7 +165,8 @@ class ReleaseMarksTests(unittest.TestCase):
         prefix = "TestLegalUniversal_v83/"
         self.assertTrue(any(name.startswith(prefix) for name in names))
         self.assertFalse(any("data/law_base" in name for name in names))
-        for required in ("АНАЛИЗ_IB.md", "ИСПРАВЛЕНИЯ_v83.md", "README.md",
+        for required in ("АНАЛИЗ_IB.md", "ИСПРАВЛЕНИЯ_v83.md",
+                         "ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md", "README.md",
                          "tests/test_v83_feedback.py"):
             self.assertIn(prefix + required, names)
         old = REPO / "Ответ" / "TestLegalUniversal_v82_полная_версия.tar.gz"
@@ -800,3 +806,517 @@ class DumpObservationTests(unittest.TestCase):
         self.assertIn("stamp_data_uri", source)
         main = _src("main.py")
         self.assertNotIn("render_dossier_png(", main)
+
+
+# --------------------------------------------------------------------------- #
+#  Пункт 5 («Дополнение.txt»): кнопка «Этап 1.1» и дальнейшая логика
+# --------------------------------------------------------------------------- #
+#
+# Пользователь: «Для Тестирование Постановление прокурора дополнительно
+# предоставил лог 20261208-021840-3672-e1044d.7z, так же обрати внимание, что в
+# „Постановление Прокурора“ кнопка „Этап 1.1“ была недоступна, цепочка
+# отобразилась корректно на первый взгляд, интересует дальнейшая логика».
+#
+# Причина: `ogp_stages.node_state` требовал решения этапа обращения (`outcome`)
+# для узлов цепочки, а в надзорном режиме его не бывает, — все узлы 2.1–2.4
+# настоящего дела из выгрузки (цепочка Z, 4 шага) возвращали `can_run=False` с
+# подсказкой «Сначала выполните этап 1.»; вторая задвижка —
+# `_refresh_save_indicators` («нет этапа 1 → «Сформировать» выключить»).
+# Решения пользователя: `decree_node_gate` = strict, `decree_context` = full,
+# `decree_wording` = gui_and_request, `file_stem_mode` = mode_stem,
+# `decree_auto_first` = keep_auto, `decree_clarify_layer` = parity,
+# `old_case_0001` = no_migration, `decree_flow_doc` = separate_doc.
+
+UI = "postanovlenie_prokuror_ui.py"
+DIALOG = "PostanovlenieProkuroraDialog"
+
+#: Цепочка из выгрузки: 4 постановления по существу (дело «Постановление №1»).
+DECREE_STEPS = [{"n": 1, "title": "О возбуждении уголовного дела",
+                 "kind": "case", "why": "возбудить уголовное дело"},
+                {"n": 2, "title": "Об истребовании видеофиксации",
+                 "kind": "video", "why": "истребовать видеозапись"},
+                {"n": 3, "title": "О вызове на допрос",
+                 "kind": "interrogation", "why": "вызвать на допрос"},
+                {"n": 4, "title": "О передаче материалов дела в суд",
+                 "kind": "court", "why": "направить материалы в суд"}]
+DECREE_CHAINS = [{"title": "Полное уголовное преследование и суд",
+                  "steps": DECREE_STEPS},
+                 {"title": "Дисциплинарное взыскание через руководство",
+                  "steps": [{"n": 1, "title": "О штрафе"},
+                            {"n": 2, "title": "О выговоре"}]}]
+
+SITUATION = ("Я проводя надзорную деятельность, увидел как сотрудник LSPD "
+             "Donald Mythic 1000 не предоставил видеофиксацию адвокату")
+
+CLARIFY_ANSWER = (ochain.CLARIFY_START + "\n"
+                  "1. Укажите дату, время и место происшествия? "
+                  "[тип: свободный ответ]\n"
+                  "2. Кто присутствовал при отказе? [тип: один вариант]\n"
+                  "- только заявитель\n"
+                  "- заявитель и адвокат\n"
+                  + ochain.CLARIFY_END + "\n")
+
+
+def _decree_case(chains: bool = True):
+    """Дело надзорного режима: ситуация прокурора, адаптивная цепочка."""
+    case = gcase.GovCase(number="1", appeal_raw=SITUATION)
+    case.mode = gmodes.MODE_DECREE
+    case.adaptive = True
+    case.numbering = dl.NEW_NUMBERING
+    case.doc_base = "0001"
+    if chains:
+        case.apply_chains(DECREE_CHAINS)
+    return case
+
+
+def _review_case(chains: bool = True):
+    """Дело рассмотрения обращения — прежнее поведение обязано остаться."""
+    case = gcase.GovCase(number="2", appeal_raw="Обращение гражданина")
+    case.adaptive = True
+    case.numbering = dl.NEW_NUMBERING
+    case.doc_base = "0002"
+    if chains:
+        case.apply_chains(DECREE_CHAINS)
+    return case
+
+
+def _walk(case, upto: int) -> None:
+    """Отметить подэтапы 1..`upto` вынесенными (узел внутри дела — «2.N»)."""
+    for step in range(1, upto + 1):
+        case.set_work_node(f"2.{step}",
+                           answer=f"Постановление подэтапа {step} вынесено",
+                           input=f"Стало известно по подэтапу {step}",
+                           done=True)
+
+
+class DecreeNodeGateTests(unittest.TestCase):
+    """Кнопка «Этап 1.1» доступна: стража этапа обращения в надзоре нет."""
+
+    def test_the_first_decree_is_runnable(self):
+        state = stages.node_state(_decree_case(), "2.1")
+        self.assertTrue(state["can_run"], state["hint"])
+        self.assertNotIn("Сначала выполните этап 1", state["hint"])
+
+    def test_the_hint_speaks_the_mode_numbering(self):
+        state = stages.node_state(_decree_case(), "2.1")
+        self.assertIn("Подэтап 1.1", state["hint"])
+        self.assertIn("«Этап 1.1»", state["hint"])
+        self.assertNotIn("2.1", state["hint"])
+
+    def test_the_order_of_the_chain_stays_strict(self):
+        # Решение `decree_node_gate` = strict: порядок v67 сохранён.
+        case = _decree_case()
+        blocked = stages.node_state(case, "2.2")
+        self.assertFalse(blocked["can_run"])
+        self.assertIn("Сначала пройдите подэтап 1.1", blocked["hint"])
+        case.set_work_node("2.1", answer="Постановление вынесено", done=False)
+        self.assertIn("ещё не отмечен выполненным",
+                      stages.node_state(case, "2.2")["hint"])
+        case.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertTrue(stages.node_state(case, "2.2")["can_run"])
+
+    def test_the_appeal_outcome_stage_does_not_exist(self):
+        state = stages.node_state(_decree_case(), "3")
+        self.assertFalse(state["can_run"])
+        self.assertIn("этапа итога по обращению нет", state["hint"])
+        self.assertIn("«Дело»", state["hint"])
+
+    def test_the_situation_step_still_needs_the_text(self):
+        case = _decree_case(chains=False)
+        self.assertTrue(stages.node_state(case, "1")["can_run"])
+        self.assertIn("Опишите ситуацию", stages.node_state(case, "1")["hint"])
+        empty = gcase.GovCase(number="3", appeal_raw="")
+        empty.mode = gmodes.MODE_DECREE
+        self.assertFalse(stages.node_state(empty, "1")["can_run"])
+
+    def test_the_review_mode_still_waits_for_the_intake(self):
+        state = stages.node_state(_review_case(), "2.1")
+        self.assertFalse(state["can_run"])
+        self.assertEqual(state["hint"], "Сначала выполните этап 1.")
+
+    def test_the_gate_is_lifted_before_the_stage1_check(self):
+        source = _func(_src("ogp_stages.py"), "node_state")
+        self.assertLess(source.index("decree = modes.is_decree("),
+                        source.index('stage1 = "" if decree else'))
+        self.assertIn("if not decree and not stage1:", source)
+        self.assertIn("if not decree and stage1_closes(stage1):", source)
+
+    def test_the_form_has_no_second_lock(self):
+        body = _method(UI, DIALOG, "_refresh_save_indicators")
+        self.assertIn("not modes.is_decree(self.mode)", body)
+        self.assertLess(body.index("not modes.is_decree(self.mode)"),
+                        body.index("self.step_save.setEnabled(False)"))
+
+
+class DecreeFlowTests(unittest.TestCase):
+    """«Дальнейшая логика»: цепочка → постановления → «Дело» → закрытие."""
+
+    def test_the_button_walks_the_chain(self):
+        case = _decree_case()
+        self.assertEqual(stages.node_caption(case), "Этап 1.1")
+        for step, caption in ((1, "Этап 1.2"), (2, "Этап 1.3"),
+                              (3, "Этап 1.4")):
+            _walk(case, step)
+            self.assertEqual(stages.node_caption(case), caption)
+
+    def test_the_dossier_comes_after_the_chain(self):
+        case = _decree_case()
+        _walk(case, 4)
+        self.assertTrue(case.dossier_due())
+        self.assertEqual(stages.node_caption(case), stages.DOSSIER_CAPTION)
+        self.assertEqual(stages.close_blocked(case),
+                         "итоговое дело не собрано (четвёртый этап «Дело»)")
+
+    def test_the_close_comes_after_the_dossier(self):
+        case = _decree_case()
+        _walk(case, 4)
+        case.set_dossier(png="C:/x/Дело-1.png", html="C:/x/Дело-1.html")
+        self.assertEqual(stages.node_caption(case), "Закрыть постановление")
+        self.assertEqual(stages.close_blocked(case), "")
+        self.assertEqual(stages.close_caption(case), "Закрыть постановление")
+
+    def test_the_ai_may_skip_the_dossier(self):
+        # v80 `ai_decides`: «ИТОГОВОЕ ДЕЛО: не нужно» закрывает сборку.
+        case = _decree_case()
+        _walk(case, 4)
+        case.set_dossier(need="no")
+        self.assertTrue(stages.dossier_skipped(case))
+        self.assertEqual(stages.node_caption(case), "Закрыть постановление")
+        self.assertEqual(stages.close_blocked(case), "")
+
+    def test_the_badge_speaks_the_mode(self):
+        case = _decree_case(chains=False)
+        self.assertEqual(stages.overall_badge(case),
+                         "цепочка постановлений не получена")
+        case.apply_chains(DECREE_CHAINS)
+        self.assertEqual(stages.overall_badge(case),
+                         "этап 1 — постановление 1 из 4 (адаптивная цепочка)")
+        _walk(case, 4)
+        self.assertEqual(stages.overall_badge(case), "итоговое дело")
+        case.set_dossier(png="p.png", html="p.html")
+        self.assertEqual(stages.overall_badge(case), "итоговое дело собрано")
+
+    def test_the_close_question_counts_the_mode_steps(self):
+        case = _decree_case()
+        _walk(case, 1)
+        self.assertEqual(stages.close_reason(case),
+                         "шаги 1.2, 1.3, 1.4 не вынесены")
+        self.assertEqual(stages.close_reason(_review_case()),
+                         "этап 1 не выполнен")
+
+    def test_the_clarify_layer_stays_between_the_decrees(self):
+        # Решение `decree_clarify_layer` = parity: слой уточнения живёт как в
+        # рассмотрении обращения — после документа подэтапа.
+        case = _decree_case()
+        case.apply_clarify_answer("2.1", CLARIFY_ANSWER)
+        case.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertEqual(stages.clarify_target(case), "2.1")
+        # Подпись показывает номер ПРЕДСТОЯЩЕГО раунда: документ подэтапа —
+        # «1.1-1», первый раунд вопросов — «1.1-2», следующий — «1.1-3».
+        self.assertEqual(stages.clarify_caption(case),
+                         "Этап 1.1-3 (уточнение)")
+        hint = stages.clarify_hint(case)
+        self.assertIn("Раунд 1.1-3", hint)
+        self.assertIn("цепочки постановлений продолжится как в прежней версии",
+                      hint)
+
+        fresh = _decree_case()
+        fresh.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertEqual(stages.clarify_caption(fresh),
+                         "Этап 1.1-2 (уточнение)")
+        self.assertIn("по подэтапа 1.1", stages.clarify_hint(fresh))
+
+        review = _review_case()
+        review.outcome = stages.STATE_ACCEPT
+        review.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertEqual(stages.clarify_caption(review),
+                         "Этап 2.1-2 (уточнение)")
+        self.assertIn("этапа 2 продолжится как в прежней версии",
+                      stages.clarify_hint(review))
+
+    def test_the_review_flow_is_untouched(self):
+        case = _review_case()
+        case.outcome = stages.STATE_ACCEPT
+        self.assertEqual(stages.node_caption(case), "Этап 2.1")
+        self.assertEqual(stages.close_caption(case), "Закрыть обращение")
+
+
+class DecreeCaseMemoryTests(unittest.TestCase):
+    """Решение `decree_context` = full: память дела печатается целиком."""
+
+    def test_the_situation_replaces_the_appeal(self):
+        block = stages.context_block(_decree_case(), "2.1")
+        self.assertIn("СИТУАЦИЯ, УСТАНОВЛЕННАЯ ПРОКУРОРОМ (текст целиком — "
+                      "во вложении «Описание ситуации.txt»):", block)
+        self.assertNotIn("ОБРАЩЕНИЕ (текст целиком", block)
+
+    def test_the_numbering_is_explained_to_the_ai(self):
+        block = stages.context_block(_decree_case(), "2.1")
+        self.assertIn("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ — как в окне «Постановление "
+                      "Прокурора»", block)
+        self.assertIn("Первая строка заявки остаётся в служебной нумерации "
+                      "клиента", block)
+
+    def test_the_chain_variants_are_printed(self):
+        block = stages.context_block(_decree_case(), "2.1")
+        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1):",
+                      block)
+        self.assertIn("Адаптивный вариант", block)
+        self.assertNotIn("ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2", block)
+
+    def test_the_previous_decrees_reach_the_ai(self):
+        case = _decree_case()
+        _walk(case, 2)
+        block = stages.context_block(case, "2.3")
+        self.assertIn("ПОДЭТАП 1.1 — О возбуждении уголовного дела "
+                      "(выполнен)", block)
+        self.assertIn("Постановление подэтапа 1 вынесено", block)
+        self.assertIn("Что стало известно: Стало известно по подэтапу 2", block)
+        self.assertNotIn("ПОДЭТАП 2.1", block)
+
+    def test_the_answers_about_the_situation_reach_the_ai(self):
+        # Раунд полноты описания (v81) живёт в узле «1» — прежде он не попадал
+        # в память дела: обход начинался с подэтапов цепочки.
+        case = _decree_case()
+        case.apply_clarify_answer("1", CLARIFY_ANSWER)
+        case.set_clarify_answers("1", [{"n": 1, "text": "07.12.2026 16:00, "
+                                                        "Мишн-Роу"},
+                                       {"n": 2, "text": "заявитель и адвокат"}],
+                                 known="Отказ был грубым")
+        block = stages.context_block(case, "2.1")
+        self.assertIn("УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ (вопрос — ответ):", block)
+        self.assertIn("07.12.2026 16:00, Мишн-Роу", block)
+        self.assertIn("заявитель и адвокат", block)
+        self.assertIn("Отказ был грубым", block)
+
+    def test_the_appeal_outcome_sections_are_absent(self):
+        block = stages.context_block(_decree_case(), "2.1")
+        self.assertNotIn("ЭТАП 1 — решение:", block)
+        self.assertNotIn("ЭТАП 3 — итог", block)
+
+    def test_the_review_memory_is_untouched(self):
+        case = _review_case()
+        case.outcome = stages.STATE_ACCEPT
+        _walk(case, 1)
+        block = stages.context_block(case, "2.2")
+        self.assertIn("ОБРАЩЕНИЕ (текст целиком — во вложении «Обращение.txt»):",
+                      block)
+        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2:", block)
+        self.assertIn("ПОДЭТАП 2.1 — О возбуждении уголовного дела", block)
+        self.assertNotIn("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ", block)
+
+
+class DecreeRequestWordingTests(unittest.TestCase):
+    """Решение `decree_wording` = gui_and_request: первая строка дословна."""
+
+    def test_the_first_lines_stay_verbatim(self):
+        case = _decree_case()
+        self.assertEqual(
+            gcase.node_document_request(case, "2.1", "Jonathan Raine")
+            .splitlines()[0],
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 2.1) — ДОКУМЕНТ")
+        self.assertTrue(gcase.clarify_request(case, "2.1").splitlines()[0]
+                        .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ "
+                                    "(этап 2.1"))
+        self.assertEqual(gcase.adaptive_request(case).splitlines()[0],
+                         "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный "
+                         "вариант)")
+        self.assertEqual(gcase.reorder_request(case).splitlines()[0],
+                         "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2")
+
+    def test_the_document_task_uses_the_mode_numbering(self):
+        text = gcase.node_document_request(_decree_case(), "2.2", "J. Raine")
+        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 1.2 из 4 — "
+                      "«Об истребовании видеофиксации».", text)
+        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: 1.1) О возбуждении уголовного дела; "
+                      "1.2) Об истребовании видеофиксации", text)
+        self.assertNotIn("подэтапу 2.2 из", text)
+
+    def test_the_document_task_does_not_mention_the_appeal(self):
+        case = _decree_case()
+        _walk(case, 1)
+        text = gcase.node_document_request(case, "2.2", "J. Raine")
+        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: 1.1) О возбуждении уголовного "
+                      "дела", text)
+        self.assertIn("не подменяй его иным постановлением или итоговым "
+                      "решением по делу", text)
+        self.assertIn("Служебные блоки (проверки ситуации, цепочки "
+                      "постановлений, рекомендации прокурору)", text)
+        self.assertNotIn("итоговым решением по обращению", text)
+
+    def test_the_clarify_request_speaks_the_mode(self):
+        text = gcase.clarify_request(_decree_case(), "2.1", "J. Raine")
+        self.assertIn("постановление подэтапа 1.1 из 4", text)
+        self.assertIn("дальнейший порядок цепочки постановлений по существу",
+                      text)
+        self.assertIn("служебного блока проверки ситуации", text)
+        self.assertNotIn("порядок этапа 2.", text)
+
+    def test_the_chain_requests_speak_the_mode(self):
+        adapt = gcase.adaptive_request(_decree_case(), "J. Raine")
+        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
+                      "(вариант", adapt)
+        self.assertIn("итоговое дело подстрой под новый порядок", adapt)
+        self.assertIn("блоком плана цепочки постановлений по существу", adapt)
+        order = gcase.reorder_request(_decree_case(), "J. Raine")
+        self.assertIn("подстрой под него итоговое дело", order)
+
+    def test_the_review_requests_are_untouched(self):
+        case = _review_case()
+        case.outcome = stages.STATE_ACCEPT
+        text = gcase.node_document_request(case, "2.2", "J. Raine")
+        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 2.2 из 4", text)
+        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: 2.1) О возбуждении уголовного дела",
+                      text)
+        self.assertIn("итоговым решением по обращению", text)
+        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2 (вариант",
+                      gcase.adaptive_request(case))
+        self.assertIn("подстрой под него итог этапа 3",
+                      gcase.reorder_request(case))
+
+
+class DecreeFileNamingTests(unittest.TestCase):
+    """Решение `file_stem_mode` = mode_stem: имя файла в нумерации режима."""
+
+    def test_the_stem_follows_the_folder(self):
+        self.assertEqual(dl.file_stem("0001-2", "2.1", "", mode="decree"),
+                         "0001-2 — Этап 1.1")
+        self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД",
+                                           mode="decree"),
+                         "Этап 1.1 — возбуждение УД")
+        self.assertEqual(dl.stage_caption("2.1", mode="decree"), "Этап 1.1")
+
+    def test_the_review_names_are_untouched(self):
+        self.assertEqual(dl.file_stem("0002-3", "2.1", "истребование"),
+                         "0002-3 — Этап 2.1")
+        self.assertEqual(dl.stage_caption("2.1"), "Этап 2.1")
+        self.assertEqual(dl.stage_dir_name("2.1", "истребование"),
+                         "Этап 2.1 — истребование")
+
+    def test_the_case_stem_takes_the_mode_from_the_case(self):
+        case = _decree_case()
+        case.set_doc_index("2.2", 3) if hasattr(case, "set_doc_index") else None
+        self.assertIn("Этап 1.1", gcase.node_stem(case, "2.1"))
+        review = _review_case()
+        self.assertIn("Этап 2.1", gcase.node_stem(review, "2.1"))
+
+    def test_the_docs_window_reads_the_mode_folder(self):
+        # v83: окно «Постановления» обходило «Обращение №N» — после правки
+        # хранилища (пункт 2) материал надзорного режима лежит в
+        # «Постановление прокурора №N», и список остался бы пустым.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            stage = dl.stage_dir(root, "1", "0001", "2.1", letter="Z",
+                                 step_label="возбуждение УД",
+                                 mode=gmodes.MODE_DECREE)
+            stem = dl.file_stem("0001-2", "2.1", mode=gmodes.MODE_DECREE)
+            (stage / dl.page_name(stem, 1)).write_bytes(b"png")
+            items = dl.documents_on_disk(root, "1", "0001",
+                                         mode=gmodes.MODE_DECREE)
+            self.assertEqual(len(items), 1)
+            self.assertIn("Этап 1.1 — возбуждение УД", items[0]["caption"])
+            # Узел возвращается ВНУТРЕННИМ: форма сравнивает его со своим
+            # активным узлом «2.1» (`_docs_preferred_row`).
+            self.assertEqual(items[0]["node"], "2.1")
+            self.assertEqual(dl.documents_on_disk(root, "1", "0001"), [])
+
+    def test_the_form_passes_its_mode_to_the_scan(self):
+        body = _method(UI, DIALOG, "_refresh_docs_window")
+        self.assertIn("mode=self.mode", body)
+
+
+class DecreeUiWordingTests(unittest.TestCase):
+    """Надписи окна — в языке режима (решение `decree_wording`)."""
+
+    def test_the_chain_hint_does_not_promise_an_appeal(self):
+        body = _method(UI, DIALOG, "_chain_hint_text")
+        decree = 'return ("Прокурор сам описал ситуацию'
+        appeal = 'return "Нажмите «Этап 1» — ИИ решит судьбу обращения."'
+        self.assertIn(decree, body)
+        self.assertIn(appeal, body)
+        # Надзорная ветка стоит раньше — прежняя строка до неё не доходит.
+        self.assertLess(body.index(decree), body.index(appeal))
+        self.assertIn("цепочка идёт по существу, обращение не подаётся", body)
+
+    def test_the_facts_window_lists_the_mode_steps(self):
+        body = _method(UI, DIALOG, "_facts_node_rows")
+        self.assertIn("Проверка ситуации", body)
+        self.assertIn("modes.node_display(self.mode", body)
+        self.assertIn("not decree and state", body)
+
+    def test_the_pending_send_title_uses_the_mode_numbering(self):
+        body = _method(UI, DIALOG, "_send_node_document")
+        self.assertIn('f"Этап {modes.node_display(self.mode, kind)}"', body)
+
+    def test_the_close_button_speaks_the_mode(self):
+        source = _src("ogp_stages.py")
+        self.assertIn('CLOSE_CAPTION = "Закрыть обращение"', source)
+        self.assertIn('CLOSE_CAPTION_DECREE = "Закрыть постановление"', source)
+        body = _method(UI, DIALOG, "_close_case_requested")
+        self.assertIn("ogp_stages.close_caption(self.case)", body)
+        self.assertIn("в папке постановления прокурора", body)
+        self.assertIn("цепочка постановлений пройдена, итоговое дело собрано",
+                      body)
+        refresh = _method(UI, DIALOG, "_refresh_main_action")
+        self.assertIn("caption == ogp_stages.close_caption(self.case)", refresh)
+
+    def test_the_legacy_folder_is_reported_not_moved(self):
+        # Решение `old_case_0001` = no_migration: материал прежней версии
+        # остаётся где лежал, выгрузка лишь объясняет, где его искать.
+        body = _method(UI, DIALOG, "_note_legacy_case_folder")
+        self.assertIn("gov.case_legacy_folder", body)
+        for forbidden in ("shutil", "rename", ".replace(", "unlink", "mkdir"):
+            self.assertNotIn(forbidden, body)
+        self.assertIn("self._note_legacy_case_folder(case)",
+                      _method(UI, DIALOG, "_use_case"))
+
+    def test_the_first_decree_is_still_sent_by_the_client(self):
+        # Решение `decree_auto_first` = keep_auto: автозаявка v82 не убрана.
+        body = _method("main.py", "MainWindow", "_decree_auto_first_document")
+        self.assertIn("_auto_document_request(case, kind", body)
+        self.assertIn("gov.auto_document.decree_first", body)
+
+
+class SupplementTests(unittest.TestCase):
+    """«Дополнение.txt» прочитано и учтено до закрытия v83 (`dopolnenie`)."""
+
+    def test_the_supplement_lies_in_the_request_folder(self):
+        path = REPO / "Запрос" / "Дополнение.txt"
+        self.assertTrue(path.is_file(), "нет Запрос/Дополнение.txt")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("20261208-021840-3672-e1044d.7z", text)
+        self.assertIn("Этап 1.1", text)
+
+    def test_the_extra_log_lies_next_to_it(self):
+        self.assertTrue((REPO / "Запрос" /
+                         "20261208-021840-3672-e1044d.7z").is_file())
+
+    def test_the_release_documents_answer_the_supplement(self):
+        text = (ROOT / "ИСПРАВЛЕНИЯ_v83.md").read_text(encoding="utf-8")
+        for mark in ("Пункт 5", "Дополнение.txt",
+                     "20261208-021840-3672-e1044d", "decree_node_gate",
+                     "decree_context", "decree_wording", "file_stem_mode",
+                     "ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md"):
+            self.assertIn(mark, text)
+
+    def test_the_flow_document_exists(self):
+        # Решение `decree_flow_doc` = separate_doc.
+        path = ROOT / "ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md"
+        self.assertTrue(path.is_file(), "нет ЛОГИКА_НАДЗОРНОГО_РЕЖИМА.md")
+        text = path.read_text(encoding="utf-8")
+        for mark in ("Этап 1.1", "node_state", "СВЕДЕНИЯ ПО ДЕЛУ",
+                     "Закрыть постановление", "gov.auto_document.decree_first",
+                     "Дело"):
+            self.assertIn(mark, text)
+
+    def test_the_prompt_explains_the_mode_numbering(self):
+        text = _prompt("promt 1.48.txt")
+        # Блок свёрнут в одну строку: пункт 3.1 перенесён по 78 знакам, и
+        # словосочетания разъезжаются на две строки.
+        block = " ".join(text[text.index("ИСПРАВЛЕНИЯ v83"):].split())
+        for mark in ("3.1. Нумерация и полнота памяти дела",
+                     "СИТУАЦИЯ, УСТАНОВЛЕННАЯ ПРОКУРОРОМ",
+                     "ПОДЭТАП 1.N", "ОДИН И ТОТ ЖЕ шаг",
+                     "Память дела в надзорном режиме печатается ПОЛНОСТЬЮ",
+                     "УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ"):
+            self.assertIn(mark, block)

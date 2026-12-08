@@ -453,18 +453,25 @@ class Stage3CloseButtonTests(unittest.TestCase):
 
     def test_main_action_closes_the_case(self):
         body = _method(_src(UI), "_run_main_action")
-        self.assertIn("ogp_stages.CLOSE_CAPTION", body)
+        # v83 (решение пользователя `decree_wording`, пункт 5
+        # «Дополнение.txt»): прежнее правило «в теле стоит
+        # `ogp_stages.CLOSE_CAPTION`» отменено — надпись закрытия выбирает
+        # режим (`close_caption(case)`), чтобы в постановлении прокурора
+        # кнопка не звала закрыть обращение, которого в этом режиме нет.
+        close_now = "ogp_stages.close_caption(self.case)"
+        self.assertIn(close_now, body)
         self.assertIn("self._close_case_requested()", body)
         # Закрытие проверяется ДО отправки заявки документа: иначе итог
         # отправлялся бы повторно (в выгрузке 0001-6 собран дважды).
-        self.assertLess(body.index("ogp_stages.CLOSE_CAPTION"),
+        self.assertLess(body.index(close_now),
                         body.index("_send_node_document"))
         self.assertLess(body.index("self._close_case_requested()"),
                         body.index("_send_node_document"))
 
     def test_button_is_enabled_for_closing(self):
         body = _method(_src(UI), "_refresh_main_action")
-        self.assertIn("caption == ogp_stages.CLOSE_CAPTION", body)
+        # v83 (`decree_wording`): сравнение идёт с надписью режима.
+        self.assertIn("caption == ogp_stages.close_caption(self.case)", body)
         self.assertIn("bool(clarify) or closing", body)
 
     def test_closed_case_does_not_ask_again(self):

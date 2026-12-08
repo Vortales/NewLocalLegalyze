@@ -294,8 +294,15 @@ class V63CloseCaseTests(unittest.TestCase):
         self.assertNotIn('QPushButton("Закрыть обращение")', src)
         self.assertIn('CLOSE_CAPTION = "Закрыть обращение"',
                       _src("ogp_stages.py"))
+        # v83 (пункт 5 «Дополнение.txt», решение пользователя `decree_wording`):
+        # прежнее правило «в теле `_run_main_action` стоит
+        # `ogp_stages.CLOSE_CAPTION`» отменено — надпись закрытия теперь даёт
+        # режим (`ogp_stages.close_caption(case)`): «Закрыть обращение» в
+        # рассмотрении обращения и «Закрыть постановление» в постановлении
+        # прокурора, где обращения нет. Константа `CLOSE_CAPTION` проверена
+        # выше, действие то же — `_close_case_requested`.
         block = _block(src, "def _run_main_action", "def _save_node_document")
-        self.assertIn("ogp_stages.CLOSE_CAPTION", block)
+        self.assertIn("ogp_stages.close_caption(self.case)", block)
         self.assertIn("_close_case_requested", block)
 
     def test_close_marks_case_worked_off(self):

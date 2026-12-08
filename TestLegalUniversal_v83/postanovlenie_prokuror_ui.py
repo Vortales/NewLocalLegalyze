@@ -889,7 +889,9 @@ class PostanovlenieProkuroraDialog(QDialog):
         # этапа 3 главная кнопка называется «Закрыть обращение» и доступна —
         # узел «3» уже собран, поэтому `can_run` у него False, а действие
         # (закрытие дела) всё равно должно быть выполнимым.
-        closing = (not clarify) and caption == ogp_stages.CLOSE_CAPTION
+        # v83 (`decree_wording`): надпись закрытия даёт режим — в
+        # постановлении прокурора это «Закрыть постановление».
+        closing = (not clarify) and caption == ogp_stages.close_caption(self.case)
         # v76 (решение пользователя `stage4_manual`): «Дело» — четвёртый этап.
         # Главная кнопка отправляет заявку итогового дела — то же действие, что
         # кнопка «Собрать дело» в окне «Постановления» (решение `badge_only`:
@@ -900,14 +902,22 @@ class PostanovlenieProkuroraDialog(QDialog):
         elif dossier_step:
             hint = ("Этап 4 — итоговое дело: заявка уходит в ИИ, дело "
                     "печатается страницами PNG, рядом ложится страница HTML. "
-                    "Закрыть обращение можно после этого")
+                    + ogp_stages.close_caption(self.case) + " можно после этого")
         elif closing:
             closed = str(getattr(self.case, "status", "") or "") == "closed"
-            hint = ("Обращение уже закрыто как отработанное "
-                    + str(getattr(self.case, "closed_at", "") or "")
-                    if closed else
-                    "Этапы 3 и 4 выполнены: закрыть обращение (дело помечается "
-                    "отработанным, браузер перезагружается с чистым чатом)")
+            word = modes.text(self.mode, "case_word") or "Обращение"
+            if closed:
+                hint = (f"{word} уже закрыто как отработанное "
+                        + str(getattr(self.case, "closed_at", "") or ""))
+            elif modes.is_decree(self.mode):
+                # v83 (`decree_wording`): этапа 3 в надзорном режиме нет.
+                hint = ("Цепочка постановлений по существу пройдена и итоговое "
+                        "дело собрано: закрыть дело (помечается отработанным, "
+                        "браузер перезагружается с чистым чатом)")
+            else:
+                hint = ("Этапы 3 и 4 выполнены: закрыть обращение (дело "
+                        "помечается отработанным, браузер перезагружается с "
+                        "чистым чатом)")
         else:
             hint = node.get("hint", "")
         self.form_btn.setText(caption)
@@ -980,7 +990,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         # (09:03:57 и 09:05:00, `gov.rendered` ×2 для узла 3).
         if (not ogp_stages.clarify_target(self.case)
                 and ogp_stages.node_caption(self.case)
-                == ogp_stages.CLOSE_CAPTION):
+                == ogp_stages.close_caption(self.case)):
             if str(getattr(self.case, "status", "") or "") == "closed":
                 self.status.setText(
                     f"{self._case_ref()} уже закрыто как "
@@ -996,7 +1006,7 @@ class PostanovlenieProkuroraDialog(QDialog):
                 diag.event("ui.gov.close_blocked", reason=blocked,
                            case=str(self.case.number))
                 QMessageBox.information(
-                    self, "Закрыть обращение",
+                    self, ogp_stages.close_caption(self.case),
                     f"{self._case_ref()} нельзя закрыть: {blocked}."
                     "\n\nСначала соберите итоговое дело — четвёртый этап "
                     "«Дело».")
@@ -1102,8 +1112,10 @@ class PostanovlenieProkuroraDialog(QDialog):
         stage_index = self.case.stage_number(stage_kind)
         step_number = int(kind.split(".")[-1]) if kind.startswith("2.") else 0
         doc = self._collect(kind)
+        # v83 (`decree_wording`): «Этап 1.2 · Постановление №1», а не
+        # «Этап 2.2 …» — подпись читается в форме и в «Повторить отправку».
         title = {"1": "Этап 1", "3": "Этап 3"}.get(
-            kind, f"Этап {kind}")
+            kind, f"Этап {modes.node_display(self.mode, kind)}")
         caption = f"{title_prefix} · {title}" if title_prefix else title
         try:
             folder = cases.node_folder(
@@ -1176,28 +1188,39 @@ class PostanovlenieProkuroraDialog(QDialog):
         """
         # v63 (решение пользователя): закрывать можно в любой момент, но если
         # шаги цепочки не вынесены — сначала вопрос, а не тихий отказ.
+        # v83 (`decree_wording`): слова вопроса и причина закрытия берутся из
+        # профиля режима — в постановлении прокурора нет ни обращения, ни
+        # этапа 3, ни «папки обращения» (материал лежит в «Постановление
+        # прокурора №N»).
+        decree = modes.is_decree(self.mode)
+        title = ogp_stages.close_caption(self.case) + "?"
+        where = (f"по постановлению №{self.case.number}" if decree else
+                 f"по обращению №{self.case.number}")
+        folder = ("в папке постановления прокурора" if decree
+                  else "в папке обращения")
         warning = ogp_stages.close_reason(self.case)
         if warning:
             confirm = QMessageBox.question(
-                self, "Закрыть обращение?",
-                f"Не всё по обращению №{self.case.number} отработано: {warning}.\n\n"
+                self, title,
+                f"Не всё {where} отработано: {warning}.\n\n"
                 "Закрыть всё равно? Дело будет помечено как отработанное, "
                 "браузер перезагрузится с чистым чатом. Документы останутся "
-                "в папке обращения.",
+                f"{folder}.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
         else:
             confirm = QMessageBox.question(
-                self, "Закрыть обращение?",
+                self, title,
                 f"{self._case_ref()} будет помечено как отработанное, "
                 "браузер перезагрузится с чистым чатом.\n\n"
-                "Документы дела останутся в папке обращения.",
+                f"Документы дела останутся {folder}.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes)
         if confirm != QMessageBox.StandardButton.Yes:
             return
         self.case.close_work(
-            reason="этап 3 выполнен",
+            reason=("цепочка постановлений пройдена, итоговое дело собрано"
+                    if decree else "этап 3 выполнен"),
             when=datetime.now().strftime("%d.%m.%Y %H:%M"))
         self.cases.save(self.case)
         self._refresh_case_view()
@@ -1664,6 +1687,21 @@ class PostanovlenieProkuroraDialog(QDialog):
 
     def _chain_hint_text(self, state: str) -> str:
         case = self.case
+        # v83 (`decree_wording`): подсказка вкладки — в языке режима. Прежняя
+        # строка «Нажмите «Этап 1» — ИИ решит судьбу обращения» печаталась при
+        # пустом `state`, то есть в постановлении прокурора ВСЕГДА, и затирала
+        # текст, который ставит `_apply_mode_stages`: прокурору предлагали
+        # решить судьбу обращения, которого в этом режиме нет.
+        if modes.is_decree(self.mode):
+            if not (case.work_chains or case.work_plan):
+                return ("Прокурор сам описал ситуацию и сам выносит "
+                        "постановления: нажмите «Этап 1» — ИИ оценит полноту "
+                        "описания и предложит цепочку постановлений по "
+                        "существу.")
+            return ("Прокурор сам описал ситуацию и сам выносит постановления: "
+                    "цепочка идёт по существу, обращение не подаётся. "
+                    "Подэтапы выносятся строго по порядку: «"
+                    + ogp_stages.node_caption(case) + "».")
         if not state:
             return "Нажмите «Этап 1» — ИИ решит судьбу обращения."
         if ogp_stages.stage1_closes(state):
@@ -1777,7 +1815,34 @@ class PostanovlenieProkuroraDialog(QDialog):
                            case=str(case.number or ""))
         except Exception:
             diag.exception("ui.gov.case_mode_pin")
+        # v83 (решение пользователя `old_case_0001` = no_migration): дело
+        # надзорного режима, напечатанное прежней версией, могло оставить
+        # материал в папке обращения — хранилище без режима (пункт 2 этого же
+        # задания) не находило дело, и документ уходил в
+        # «Обращение №1/0001-2/этап-2 — санкция». Ничего не переносим и не
+        # переименовываем (правило v66 `v66_only`: дела прежних выпусков
+        # остаются в своих папках), но событие в выгрузке объясняет, где лежат
+        # PNG этого дела.
+        self._note_legacy_case_folder(case)
         return case
+
+    def _note_legacy_case_folder(self, case) -> None:
+        """Событие: у дела режима постановления есть папка обращения (v83)."""
+        try:
+            if case is None or not modes.is_decree(self.mode):
+                return
+            number = str(getattr(case, "number", "") or "").strip()
+            if not number:
+                return
+            prefix = modes.folder_prefix(modes.MODE_REVIEW)
+            legacy = Path(self._documents_root()) / f"{prefix}{number}"
+            if legacy.is_dir():
+                diag.event("gov.case_legacy_folder", case=number,
+                           folder=str(legacy),
+                           note="материал прежней версии лежит в папке "
+                                "обращения; переноса нет")
+        except Exception:
+            diag.exception("ui.gov.legacy_folder")
 
     def note_request_queued(self, what: str = "") -> None:
         """Заявку поставил клиент — форма честно показывает ожидание (v82).
@@ -1851,7 +1916,15 @@ class PostanovlenieProkuroraDialog(QDialog):
             self.step_save_caption.setText(self._node_caption(f"2.{number}"))
         if hasattr(self, "order_btn"):
             self.order_btn.setEnabled(bool(case.work_chains or case.work_plan))
-        if not state and hasattr(self, "step_save"):
+        # v83 (пункт 5 «Дополнение.txt», решение пользователя
+        # `decree_node_gate` = strict): ВТОРАЯ задвижка мёртвой кнопки. Первая
+        # жила в `ogp_stages.node_state` (страж этапа обращения), эта — здесь:
+        # в постановлении прокурора `state` пустое всегда, поэтому кнопка
+        # «Сформировать постановление для Этапа 1.1» гасла вслед за главной,
+        # даже когда узел можно выносить. В надзорном режиме решения этапа
+        # обращения нет — проверять его нечего.
+        if not state and not modes.is_decree(self.mode) \
+                and hasattr(self, "step_save"):
             self.step_save.setEnabled(False)
 
     def _set_save_state(self, button, indicator, state: dict, caption: str) -> None:
@@ -3285,16 +3358,23 @@ class PostanovlenieProkuroraDialog(QDialog):
     def _facts_node_rows(self) -> list:
         """Пункты списка узлов окна «Обстоятельства»: [(подпись, данные)]."""
         case = self.case
-        rows = [("Этап 1 — решение по обращению", "1")]
+        # v83 (`decree_wording`): пункт списка — в языке режима. В
+        # постановлении прокурора нет «решения по обращению» (узел «1» хранит
+        # проверку ситуации и раунд полноты v81) и нет «итога по обращению», а
+        # подэтапы цепочки по существу нумеруются от единицы («Этап 1.1»).
+        decree = modes.is_decree(self.mode)
+        rows = [("Проверка ситуации" if decree
+                 else "Этап 1 — решение по обращению", "1")]
         for chain in case.work_chains or []:
             letter = str(chain.get("letter", ""))
             if letter != str(case.work_letter):
                 continue
             for index, step in enumerate(chain.get("steps") or [], start=1):
-                rows.append((f"Этап 2.{index} — {step.get('title', '')}",
+                shown = modes.node_display(self.mode, f"2.{index}")
+                rows.append((f"Этап {shown} — {step.get('title', '')}",
                              f"2.{index}"))
         state = ogp_stages.stage1_from_outcome(case.outcome)
-        if state and not ogp_stages.stage1_closes(state):
+        if not decree and state and not ogp_stages.stage1_closes(state):
             rows.append(("Этап 3 — итог по обращению", "3"))
         return rows
 
@@ -4563,7 +4643,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         self.docs_list.setMaximumWidth(DOCS_LIST_MAX_WIDTH)
         self.docs_list.setToolTip(
             "Постановления по этапам и подэтапам: файл .png, который уже "
-            "напечатан и лежит в папке обращения")
+            "напечатан и лежит в папке дела")
         self.docs_list.currentRowChanged.connect(
             lambda _row: self._on_doc_selected())
         side.addWidget(self.docs_list, 1)
@@ -4741,7 +4821,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         try:
             items = dl.documents_on_disk(
                 self._documents_root(), str(self.case.number or ""),
-                str(self.case.doc_base or ""))
+                str(self.case.doc_base or ""), mode=self.mode)
         except Exception:
             diag.exception("ui.gov.docs_scan")
             items = []

@@ -614,9 +614,27 @@ class ProsecutorProfileUntouchedTests(unittest.TestCase):
         # режима больше не уезжает в «Обращение №1». Строка `mode=self.mode,`
         # добавлена в шесть вызовов `build_record` профиля; всё остальное в
         # профиле по-прежнему обязано совпадать с v78 побайтово.
+        # v83 (пункт 5 «Дополнение.txt», решение `decree_wording` =
+        # gui_and_request): четвёртая разрешённая разница — подпись этапа в
+        # записи отложенной отправки печатается в нумерации ОКНА: «Этап 1.2 ·
+        # Постановление №1» вместо «Этап 2.2 · Обращение №1». В постановлении
+        # прокурора цепочка по существу показана как «Этап 1» (пункт 4.1
+        # обратной связи v80), а подпись читается в форме и в кнопке
+        # «Повторить отправку». Прежнее правило «профиль совпадает с v78
+        # побайтово, кроме режимных аргументов» отменено в этой части.
+        kind_title_now = 'f"Этап {modes.node_display(self.mode, kind)}")'
+        kind_title_v78 = 'f"Этап {kind}")'
+        kind_comment = (
+            "        # v83 (`decree_wording`): «Этап 1.2 · Постановление №1», "
+            "а не\n"
+            "        # «Этап 2.2 …» — подпись читается в форме и в «Повторить "
+            "отправку».\n")
+        self.assertIn(kind_title_now, current)
         normalized = (current.replace(", mode=self.mode", "")
                       .replace("                mode=self.mode,\n", "")
-                      .replace(title_now, title_v78))
+                      .replace(title_now, title_v78)
+                      .replace(kind_comment, "")
+                      .replace(kind_title_now, kind_title_v78))
         self.assertEqual(normalized,
                          _code(previous.read_text(encoding="utf-8"),
                                PROKUROR_PROFILE),
