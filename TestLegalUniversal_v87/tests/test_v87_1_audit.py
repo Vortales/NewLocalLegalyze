@@ -71,12 +71,16 @@ DECREE_ALLOWED = (
     "Обращение гражданина НЕ принимается",
     "обращения гражданина нет",
     "реквизиты заявителя и даты обращения",
-    "итоговым решением по обращению",
     "служебной нумерации клиента",
 )
 
 DECREE_BAD = (r"этап[а]*\s*2(?!\s*===)", r"этап[а]*\s*3", r"подэтап[а]*\s*2\.",
               r"2\.1-\d", r"обращени\w*", r"заявител\w*", r"гражданин\w*")
+
+#: Только СЛОВА чужого режима, без нумерации: узлы «1» и «3» в окне надзорного
+#: режима не показываются (см. `RequestModeWordingTests.BLOCKED_KINDS`), поэтому
+#: номер этапа в их заявках уликой не считается — проверяется язык.
+DECREE_WORDS = (r"обращени\w*", r"заявител\w*", r"гражданин\w*")
 
 
 def _src(name: str) -> str:
@@ -351,6 +355,64 @@ class RequestModeWordingTests(unittest.TestCase):
                             r"цепочк\w+ постановлений по существу"):
                 for match in re.finditer(pattern, text, re.IGNORECASE):
                     self.fail(f"{name}: «{match.group(0)}»")
+
+    #: Узлы, которых в окне надзорного режима нет: «1» — проверка ситуации
+    #: (постановление не печатается, `can_save` снят) и «3» — этапа итога по
+    #: обращению в режиме нет, после последнего подэтапа цепочки формируется
+    #: «Дело» (`can_run` снят). Заявки этих узлов всё равно строятся тем же
+    #: кодом, поэтому язык режима проверяется и в них (дефект 13 правки 2:
+    #: `node_document_request` и `clarify_request` печатали «по обращению»).
+    BLOCKED_KINDS = ("1", "3")
+
+    def blocked_texts(self, mode):
+        """Тексты узлов, которых в окне режима нет, и якоря базы."""
+        case = _answered(mode)
+        out = {}
+        for kind in self.BLOCKED_KINDS:
+            out[f"node_request[{kind}]"] = gcase.node_request(case, kind,
+                                                              PROSECUTOR)
+            out[f"node_document[{kind}]"] = gcase.node_document_request(
+                case, kind, PROSECUTOR)
+            out[f"clarify_request[{kind}]"] = gcase.clarify_request(case, kind,
+                                                                    PROSECUTOR)
+        for name, text in law_refs.REQUEST_ANCHORS.items():
+            out[f"anchor[{name}]"] = (gmodes.decree_swap_text(text)
+                                      if gmodes.is_decree(mode) else text)
+        return out
+
+    def test_the_blocked_decree_nodes_still_speak_the_mode_language(self):
+        for name, text in self.blocked_texts("decree").items():
+            for line in str(text).splitlines():
+                clean = line
+                for marker in SERVICE_MARKERS:
+                    clean = clean.replace(marker, "")
+                if any(allowed.lower() in clean.lower()
+                       for allowed in DECREE_ALLOWED):
+                    continue
+                for pattern in DECREE_WORDS:
+                    for match in re.finditer(pattern, clean, re.IGNORECASE):
+                        self.fail(f"{name}: «{match.group(0)}» в строке "
+                                  f"«{line.strip()[:120]}»")
+
+    def test_the_decree_nodes_without_a_document_are_blocked(self):
+        case = _answered("decree")
+        first = stages.node_state(case, "1")
+        self.assertFalse(first["can_save"])
+        last = stages.node_state(case, "3")
+        self.assertFalse(last["can_run"])
+        self.assertIn("Дело", last["hint"])
+
+    def test_the_node_request_passes_the_mode_to_the_intake_request(self):
+        code = _code(_func("gov_case.py", "node_request"))
+        self.assertIn("intake_request(case, prosecutor, case.case_mode())",
+                      code)
+
+    def test_the_anchor_swaps_live_in_gov_modes(self):
+        self.assertTrue(gmodes.DECREE_ANCHOR_SWAPS)
+        for old, new in gmodes.DECREE_ANCHOR_SWAPS:
+            swapped = gmodes.decree_swap_text(old)
+            self.assertNotRegex(swapped, r"заявител\w*")
+            self.assertIn(new, swapped)
 
     def test_the_review_request_is_the_appeal_check(self):
         first = gcase.intake_request(_case("review"), PROSECUTOR,
@@ -880,7 +942,7 @@ class DocsTests(unittest.TestCase):
 
     def test_the_release_readme_carries_the_correction(self):
         text = _src("README.md")
-        self.assertIn("Ran 2820", text)
+        self.assertIn("Ran 2824", text)
         self.assertIn("РАБОТА НАД ОШИБКАМИ ВЫПУСКА (правка 2)", text)
         self.assertIn("tests/test_v87_1_audit.py", text)
         self.assertIn("ПРИМЕР_два_режима.md", text)
@@ -891,7 +953,7 @@ class DocsTests(unittest.TestCase):
                       "режимов (правка 2)", text)
         for mark in ("mode_split_documents", "one_round_label",
                      "one_number_in_facts", "decree_numbering_only",
-                     "Ran 2820", "ПРИМЕР_два_режима.md"):
+                     "Ran 2824", "ПРИМЕР_два_режима.md"):
             self.assertIn(mark, text)
 
     def test_the_example_file_shows_both_modes(self):
@@ -912,7 +974,7 @@ class DocsTests(unittest.TestCase):
             self.skipTest("нет НАВИГАЦИЯ.md")
         text = path.read_text(encoding="utf-8")
         self.assertIn("### 5.18 Итоги работы над ошибками выпуска v87", text)
-        self.assertIn("v87 = 2820", text)
+        self.assertIn("v87 = 2824", text)
         self.assertIn("РАБОТА НАД ОШИБКАМИ ВЫПУСКА v87 (правка 2)", text)
         self.assertIn("gov_modes.shown_round_label", text)
         self.assertIn("drop_known_numbers", text)
