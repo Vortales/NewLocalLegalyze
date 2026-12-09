@@ -8326,12 +8326,11 @@ class MainWindow(QMainWindow):
         # запроса разбирает `_apply_gov_gap` — без приёма и без документа;
         # служебного блока проверки обращения в нём нет, поэтому диспетчер
         # стоит ДО проверки маркеров приёма.
-        try:
-            import gov_modes as _gmodes
-            if _gmodes.is_decree(getattr(self, "_gov_mode", "")):
-                return self._apply_gov_gap(text)
-        except Exception:
-            diag.exception("gov.gap.dispatch")
+        # v87.1 (`gmodes_unbound_fix` распространён на все модули продукта):
+        # локальный `import gov_modes as _gmodes` убран — модульный импорт
+        # `gmodes` (строка 104) уже есть, второй был лишним.
+        if gmodes.is_decree(getattr(self, "_gov_mode", "")):
+            return self._apply_gov_gap(text)
         if not pgov.has_intake_block(text):
             return False
         if getattr(self, "_gov_intake_handled", None) == text:
@@ -9358,7 +9357,8 @@ class MainWindow(QMainWindow):
                            closed_note=(str(row.get("reopened_from") or "")
                                         or was_closed_note)[:120])
             self._set_status(
-                f"Уточнение {row.get('label', node_kind)}: вопросов от ИИ — "
+                # v87.1: метка раунда в статусе — в нумерации окна.
+                f"Уточнение {gmodes.shown_round_label(row.get('label'), case.mode) or node_kind}: вопросов от ИИ — "
                 f"{questions}. Ответьте на них в окне «Уточнение»."
                 + (" Прежнее «Достаточно» снято: пришёл новый раунд."
                    if (row.get("reopened_from") or was_closed_note) else ""),

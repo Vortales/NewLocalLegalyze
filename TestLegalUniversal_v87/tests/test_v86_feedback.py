@@ -523,15 +523,18 @@ class ProsecutorAnswersInMemoryTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual([row["n"] for row in rows], [1, 2])
         self.assertEqual(rows[0]["node"], "2.1")
-        self.assertEqual(rows[0]["label"], "2.1-2")
+        # v87.1: узел хранится служебным («2.1»), а метка раунда печатается в
+        # нумерации окна — «1.1-2» (единое правило `modes.shown_round_label`).
+        self.assertEqual(rows[0]["label"], "1.1-2")
         self.assertIn(MATERIAL_LINK, rows[1]["text"])
 
     def test_answers_become_marked_service_lines(self):
         case = _answered_case()
         lines = case.prosecutor_answer_lines()
-        self.assertEqual(lines[0], "Ответ прокурора (уточнение 2.1-2, "
+        # v87.1: служебная строка памяти дела говорит в нумерации окна.
+        self.assertEqual(lines[0], "Ответ прокурора (уточнение 1.1-2, "
                                    "вопрос 1): Адвокат")
-        self.assertEqual(lines[1], "Ответ прокурора (уточнение 2.1-2, "
+        self.assertEqual(lines[1], "Ответ прокурора (уточнение 1.1-2, "
                                    f"вопрос 2): Да, {MATERIAL_LINK}")
 
     def test_answers_are_written_into_the_prosecutor_decision(self):
@@ -659,7 +662,8 @@ class MemoryLinksTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         link, context = rows[0]
         self.assertEqual(link, MATERIAL_LINK)
-        self.assertIn("Уточнение 2.1-2", context)
+        # v87.1: метка раунда в строке ссылки — в нумерации окна.
+        self.assertIn("Уточнение 1.1-2", context)
         self.assertIn("Есть ли видеозапись задержания?", context)
 
     def test_two_links_of_one_domain_stay_separate(self):

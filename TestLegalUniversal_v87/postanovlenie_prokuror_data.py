@@ -26,6 +26,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import gov_modes as modes   # v87.1: язык режима в заголовке и резолюции
 import law_refs             # v74: нормы — в файле базы, который уходит ИИ;
                             # значения модуля — умолчания для печати
 import postanovlenie_data as base
@@ -650,11 +651,49 @@ def subject_requisites(doc) -> str:
     return phrase + "."
 
 
+#: v87.1 (работа над ошибками, правило v86 `one_number_one_mention`): оборот,
+#: которым номер сотрудника присоединён в дописке «Установлено, что …».
+_SUBJECT_NUMBER_RE = re.compile(
+    r",?\s*(?:удостоверени\w*|ОПЗ|ID[- ]?карт\w+|идентификационн\w+"
+    r"(?:\s+(?:знаком|номером))?|опознавательн\w+\s+знаком|номером"
+    r"\s+удостоверения)\s*№?\s*(?P<number>\d{3,})",
+    re.IGNORECASE)
+
+
+def drop_known_numbers(phrase: str, text: str) -> str:
+    """Убирает из дописки номера, которые в тексте уже названы (v87.1).
+
+    Правило v86 «один номер сотрудника — одно упоминание» работало в резолюции
+    (`dedupe_number_mentions`), а в «УСТАНОВИЛ» дописка реквизитов повторяла
+    номер: ИИ писал «…со стороны сотрудника … с идентификационным знаком
+    № 1000», клиент дописывал «Установлено, что LSPD Donald Mythic,
+    удостоверение № 1000.» — одно число дважды в одном разделе. Дописка
+    остаётся (ФИО и ведомство ИИ не назвал), но без уже названного номера.
+    Разные номера не трогаются: если в тексте есть только «2283», дописка
+    теряет «удостоверение № 2283» и сохраняет «удостоверение № 14278».
+    """
+    out = str(phrase or "")
+    known = set(re.findall(r"\d{3,}", str(text or "")))
+    if not known:
+        return out
+
+    def cut(match):
+        return "" if match.group("number") in known else match.group(0)
+
+    out = _SUBJECT_NUMBER_RE.sub(cut, out)
+    out = re.sub(r"\s{2,}", " ", out)
+    return re.sub(r"\s+([.;])", r"\1", out).strip()
+
+
 def append_subject_requisites(text: str, doc) -> str:
     """Дописывает реквизиты нарушителя, если их нет в тексте (v51)."""
     raw = str(text or "").strip()
     phrase = subject_requisites(doc)
     if not phrase:
+        return raw
+    # v87.1: номер, уже названный ИИ, в дописке не повторяется.
+    phrase = drop_known_numbers(phrase, raw)
+    if not phrase.strip(" ."):
         return raw
     low = raw.lower()
     name = _clean(doc.get("subject_name")).lower()
@@ -2829,7 +2868,16 @@ class PostanovlenieProkurora:
         doc_type = self.get("doc_type")
         if is_auto_type(doc_type):
             doc_type = stage_types(self.stage())[0]
-        return doc_type or GOV_DOC_TYPES[0]
+        doc_type = doc_type or GOV_DOC_TYPES[0]
+        # v87.1 (работа над ошибками, `title_without_appeal`): чистка живёт в
+        # МОДЕЛИ, поэтому заголовок надзорного режима не говорит «обращение»
+        # на всех путях печати — PNG, «ИИ-документ.txt», подпись в форме,
+        # список постановлений, — а не только там, где ответ ИИ разбирает
+        # `main.py` (правка v87 чистила `doc_type` в двух местах main.py, и
+        # документ, собранный мимо них, выходил с «…по обращению»).
+        if modes.is_decree(self.get("gov_mode")):
+            doc_type = modes.decree_clean_title(doc_type) or doc_type
+        return doc_type
 
     def document_title(self) -> str:
         """«ПОСТАНОВЛЕНИЕ № 936» + подзаголовок о чём."""
@@ -2881,7 +2929,7 @@ class PostanovlenieProkurora:
             # сверенные с базой от 30.11.2026; саму базу клиент не разбирает
             # (она внутри файла промта, который уходит ИИ). Если ИИ назвал
             # свои реквизиты, они приходят полем `preamble_basis`.
-            refs = law_refs.preamble_basis()
+            refs = law_refs.preamble_basis(mode=self.get("gov_mode"))
             basis = ", ".join(refs[:2])
             tail = refs[2]
         applicant = self.get("applicant_name") or "гражданина"
@@ -3314,6 +3362,50 @@ class PostanovlenieProkurora:
                 if not _covered(penalty, joined, threshold=0.8):
                     return points + [f"Назначить наказание: {penalty}."]
             return points
+        points = self._fallback_points()
+        # v87.1 (работа над ошибками, `supervision_preamble`): запасная
+        # резолюция собиралась языком рассмотрения обращения — «Принять к
+        # рассмотрению обращение …», «Уведомить заявителя …», «Осуществить
+        # рассмотрение обращения в срок …». В надзорном режиме обращения и
+        # заявителя нет, поэтому пункты сначала переводятся на язык режима
+        # (`decree_swap_text`: «материалы обращения» → «материалы дела»), а
+        # затем те, в которых всё равно осталось «обращение» или «заявитель»,
+        # не печатаются вовсе. Нормы не выдумываются: ссылки на Регламент
+        # подачи обращений (72 часа, уведомление заявителя) в постановлении
+        # прокурора не печатаются.
+        if modes.is_decree(self.get("gov_mode")):
+            points = [modes.decree_swap_text(point) for point in points]
+            points = [point for point in points
+                      if not self.DECREE_DROP_POINT_RE.search(point)]
+        return points
+
+    #: v87.1: слова, по которым запасной пункт остаётся языком рассмотрения
+    #: обращения даже после замен режима.
+    DECREE_DROP_POINT_RE = re.compile(r"обращени|заявител", re.IGNORECASE)
+
+    def decree_against_ref(self) -> str:
+        """«Donald Mythic (LSPD, ОПЗ № 1000)» — в отношении кого дело (v87.1).
+
+        Данные — из полей ответа ИИ; один номер сотрудника печатается один раз
+        (решение v86 `one_number_one_mention`).
+        """
+        whom = _clean(self.get("subject_name"))
+        if not whom or is_placeholder(whom):
+            return ""
+        dept = _clean(self.get("subject_department"))
+        ident = _clean(self.get("subject_id"))
+        if is_placeholder(ident):
+            ident = ""
+        tail = ", ".join(part for part in
+                         (dept, f"ОПЗ № {ident}" if ident else "") if part)
+        return f"{whom} ({tail})" if tail else whom
+
+    def _fallback_points(self) -> list:
+        """Запасная резолюция по виду решения (язык рассмотрения обращения).
+
+        Вызывается из `decision_points()`, когда ИИ пункты не прислал. В
+        надзорном режиме результат проходит через чистку режима (см. выше).
+        """
         applicant = self.get("applicant_name") or "заявителя"
         ident = self.get("applicant_id")
         if is_placeholder(ident):
@@ -3427,6 +3519,29 @@ class PostanovlenieProkurora:
         if "прекращ" in low:
             points.append(f"Прекратить производство по обращению {applicant_ref}.")
             points.append(self.appeal_point())
+            return points
+        if modes.is_decree(self.get("gov_mode")):
+            # v87.1 (работа над ошибками, `supervision_preamble`): запасная
+            # резолюция надзорного режима говорит своим языком — обращения и
+            # заявителя нет, материалы надзорной деятельности принимаются к
+            # собственному производству в отношении лица, которое назвал ИИ, а
+            # срок рассмотрения обращения (72 часа) и уведомление заявителя не
+            # печатаются: это нормы Регламента подачи обращений.
+            whom = self.decree_against_ref()
+            points.append("Принять материалы надзорной деятельности"
+                          + (f" в отношении {whom}" if whom else "")
+                          + " к собственному производству Офиса Генерального "
+                          "прокурора штата Сан-Андреас.")
+            who = self.get("author_name")
+            ident_author = self.get("author_id")
+            points.append("Принять материалы дела в производство "
+                          + (f"Прокурора штата Сан-Андреас {who}" if who
+                             else "прокурора")
+                          + (f", удостоверение № {ident_author}"
+                             if ident_author else "") + ".")
+            points.append("Настоящее постановление вступает в законную силу с "
+                          "момента его подписания и публикации на официальном "
+                          "портале штата Сан-Андреас.")
             return points
         # По умолчанию — принятие к рассмотрению (самый частый случай в примерах).
         points.append(f"Принять к рассмотрению обращение {applicant_ref}"

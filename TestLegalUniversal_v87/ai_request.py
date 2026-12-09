@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import gov_modes as modes   # v87.1: режим окна — на уровне модуля
+
 #: Как называется файл с текстом обращения в папке дела/этапа.
 APPEAL_FILE_NAME = "Обращение.txt"
 
@@ -43,12 +45,12 @@ SITUATION_FILE_TITLE = ("ОПИСАНИЕ СИТУАЦИИ (надзорная �
 
 
 def is_decree_mode(mode) -> bool:
-    """Режим ли это постановления прокурора (v80)."""
-    try:
-        import gov_modes as modes
-        return modes.is_decree(mode)
-    except Exception:
-        return str(mode or "").strip() == "decree"
+    """Режим ли это постановления прокурора (v80).
+
+    v87.1 (`gmodes_unbound_fix` распространён на все модули продукта):
+    локальный импорт убран, имя `modes` — модульное.
+    """
+    return modes.is_decree(mode)
 
 
 def file_name_for(mode="") -> str:

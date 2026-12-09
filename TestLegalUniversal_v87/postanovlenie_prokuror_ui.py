@@ -2043,7 +2043,9 @@ class PostanovlenieProkuroraDialog(QDialog):
             getattr(self, "step_save", None),
             getattr(self, "step_png", None),
             ogp_stages.node_state(case, f"2.{number}" if number else ""),
-            ogp_stages.save_caption(f"2.{number}" if number else "2.1"))
+            ogp_stages.save_caption(
+                modes.node_display(self.mode,
+                                   f"2.{number}" if number else "2.1")))
         self._set_save_state(
             getattr(self, "stage3_save", None),
             getattr(self, "stage3_png", None),
@@ -3097,9 +3099,10 @@ class PostanovlenieProkuroraDialog(QDialog):
                     + " Можно «Повторить уточнение» или «Достаточно».")
         if not kind:
             return ""
-        return ("Вопросов пока нет. Нажмите главную кнопку «Этап "
-                + ogp_stages.clarify_label(self.case, kind)
-                + " (уточнение)» — ИИ задаст вопросы по этому этапу.")
+        # v87.1: имя главной кнопки — в нумерации окна.
+        return ("Вопросов пока нет. Нажмите главную кнопку «"
+                + ogp_stages.clarify_caption(self.case)
+                + "» — ИИ задаст вопросы по этому этапу.")
 
     def _refresh_clarify_buttons(self, kind: str, data: dict, rounds: list,
                                  questions, waiting: dict | None = None) -> None:
@@ -3167,8 +3170,21 @@ class PostanovlenieProkuroraDialog(QDialog):
         row = dict(rounds[-1]) if rounds else {}
         questions = [dict(item) for item in (row.get("questions") or [])
                      if isinstance(item, dict)]
-        where = ("итог по обращению (этап 3)" if kind == "3"
-                 else f"подэтап {kind}") if kind else ""
+        # v87.1 (работа над ошибками): подпись окна говорит в нумерации
+        # режима — «подэтап 1.1» в постановлении прокурора, а не служебное
+        # «подэтап 2.1»; итога по обращению (этап 3) в надзорном режиме нет.
+        if not kind:
+            where = ""
+        elif kind == "3":
+            where = ("итоговое дело" if modes.is_decree(self.mode)
+                     else "итог по обращению (этап 3)")
+        else:
+            where = f"подэтап {ogp_stages.shown_kind(self.case, kind)}"
+        # v87.1: метка раунда считается один раз и в нумерации режима —
+        # раньше она была видна только в ветке «нет отложенной заявки».
+        round_label = (ogp_stages.shown_clarify_label(
+            self.case, ogp_stages.clarify_label(self.case, kind))
+            if kind else "")
         if hasattr(self, "clarify_head"):
             if not kind:
                 self.clarify_head.setText(
@@ -3180,13 +3196,11 @@ class PostanovlenieProkuroraDialog(QDialog):
                     f"отправлена в {waiting.get('when', '')}, ждём ответ ИИ")
             else:
                 self.clarify_head.setText(
-                    f"{where} · раунд "
-                    f"{ogp_stages.clarify_label(self.case, kind)} "
+                    f"{where} · раунд {round_label} "
                     f"(пройдено {len(rounds)} из {ogp_stages.CLARIFY_MAX})")
         if hasattr(self, "clarify_round_caption"):
             self.clarify_round_caption.setText(
-                f"Этап {ogp_stages.clarify_label(self.case, kind)}"
-                if kind else "")
+                f"Этап {round_label}" if kind else "")
         self._build_question_rows(
             questions, row,
             self._clarify_empty_note(kind, data, rounds, waiting))
@@ -3322,12 +3336,15 @@ class PostanovlenieProkuroraDialog(QDialog):
                 return ("ИИ сообщил, что сведений достаточно (" +
                         str(data.get("enough", "")) + "). Можно идти дальше по "
                         "цепочке или задать уточнение повторно.")
-            return ("Вопросов пока нет. Нажмите главную кнопку «Этап " +
-                    ogp_stages.clarify_label(self.case, kind) +
-                    " (уточнение)» — ИИ задаст вопросы по этому этапу.")
+            # v87.1: имя главной кнопки прокурор видит в нумерации окна
+            # («Этап 1.1-2 (уточнение)» в надзорном режиме, а не «2.1-2»).
+            return ("Вопросов пока нет. Нажмите главную кнопку «"
+                    + ogp_stages.clarify_caption(self.case)
+                    + "» — ИИ задаст вопросы по этому этапу.")
         row = rounds[-1]
         if row.get("answers"):
-            return ("Ответы раунда " + str(row.get("label", "") or "") +
+            return ("Ответы раунда " + ogp_stages.shown_clarify_label(
+                        self.case, row.get("label", "")) +
                     " отправлены " + str(row.get("answered", "") or "") +
                     ". Ждём ответ ИИ или нажмите «Достаточно», чтобы идти "
                     "дальше по цепочке.")
@@ -3698,8 +3715,12 @@ class PostanovlenieProkuroraDialog(QDialog):
                     "того, как по этапу есть ответ ИИ (сначала «N-1» — "
                     "документ).")
         rounds = len(ogp_stages.clarify_rounds(case, target))
-        parts = [f"Слой уточнения {ogp_stages.clarify_label(case, target)} по "
-                 f"этапу {target}: раундов пройдено {rounds} из "
+        # v87.1: и метка раунда, и номер этапа — в нумерации окна.
+        layer = ogp_stages.shown_clarify_label(
+            case, ogp_stages.clarify_label(case, target))
+        parts = [f"Слой уточнения {layer} по этапу "
+                 f"{ogp_stages.shown_kind(case, target)}: "
+                 f"раундов пройдено {rounds} из "
                  f"{ogp_stages.CLARIFY_MAX}. Уточнение не обязательно — "
                  "«Пропустить уточнение» продолжает порядок цепочки."]
         reason = ogp_stages.adaptive_reason(case)

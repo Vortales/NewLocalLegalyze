@@ -977,8 +977,10 @@ class DecreeFlowTests(unittest.TestCase):
         _walk(case, 4)
         self.assertTrue(case.dossier_due())
         self.assertEqual(stages.node_caption(case), stages.DOSSIER_CAPTION)
+        # v87.1: «четвёртый этап» — счёт рассмотрения обращения (приём,
+        # цепочка, итог, дело). В надзорном режиме приёма нет.
         self.assertEqual(stages.close_blocked(case),
-                         "итоговое дело не собрано (четвёртый этап «Дело»)")
+                         "итоговое дело не собрано (этап «Дело»)")
 
     def test_the_close_comes_after_the_dossier(self):
         case = _decree_case()
@@ -1070,8 +1072,14 @@ class DecreeCaseMemoryTests(unittest.TestCase):
         block = stages.context_block(_decree_case(), "2.1")
         self.assertIn("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ — как в окне «Постановление "
                       "Прокурора»", block)
-        self.assertIn("Первая строка заявки остаётся в служебной нумерации "
-                      "клиента", block)
+        # v87.1 (работа над ошибками): прежнее «первая строка заявки
+        # остаётся в служебной нумерации клиента» устарело с v87 — первая
+        # строка надзорной заявки печатается в нумерации окна («ЗАЯВКА НА
+        # ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ»), а метки раундов
+        # уточнения — «1.1-2», а не «2.1-2».
+        self.assertIn("Первая строка заявки, метки раундов уточнения и номера "
+                      "подэтапов — в этой же нумерации окна", block)
+        self.assertNotIn("остаётся в служебной нумерации клиента", block)
 
     def test_the_chain_variants_are_printed(self):
         block = stages.context_block(_decree_case(), "2.1")
@@ -1137,11 +1145,20 @@ class DecreeRequestWordingTests(unittest.TestCase):
         self.assertTrue(gcase.clarify_request(case, "2.1").splitlines()[0]
                         .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ "
                                     "ПРОКУРОРА (этап 1.1"))
-        self.assertEqual(gcase.adaptive_request(case).splitlines()[0],
-                         "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный "
-                         "вариант)")
-        self.assertEqual(gcase.reorder_request(case).splitlines()[0],
-                         "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2")
+        # v87.1 (работа над ошибками): решение `decree_wording` в части
+        # «первая строка заявки остаётся дословно прежней» отменено и для
+        # адаптации с калибровкой — шапка говорит в нумерации окна, как и тело
+        # заявки (`_chain_of`, `_plan_header`). Служебные маркеры ответа
+        # (===ЦЕПОЧКИ ЭТАПА 2===, ===ПЛАН ЭТАПА 2===) не меняются: их читает
+        # разбор клиента и они заданы промтом.
+        self.assertEqual(
+            gcase.adaptive_request(case).splitlines()[0],
+            "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
+            "(Этап 1, адаптивный вариант)")
+        self.assertEqual(
+            gcase.reorder_request(case).splitlines()[0],
+            "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1)")
+        self.assertIn("===ПЛАН ЭТАПА 2===", gcase.adaptive_request(case))
 
     def test_the_document_task_uses_the_mode_numbering(self):
         text = gcase.node_document_request(_decree_case(), "2.2", "J. Raine")

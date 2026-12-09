@@ -575,7 +575,10 @@ def close_blocked(case) -> str:
     if modes.is_decree(getattr(case, "mode", "")):
         if dossier_skipped(case):
             return ""
-        return "итоговое дело не собрано (четвёртый этап «Дело»)"
+        # v87.1: «четвёртый этап» — счёт рассмотрения обращения (приём,
+        # цепочка, итог, дело). В надзорном режиме приёма нет, поэтому этап
+        # «Дело» не четвёртый.
+        return "итоговое дело не собрано (этап «Дело»)"
     if not stage3_done(case):
         return "этап 3 не пройден — итоговое дело не собрано"
     return "итоговое дело не собрано (четвёртый этап «Дело»)"
@@ -663,12 +666,8 @@ def shown_clarify_label(case, label) -> str:
     Хранение не меняется: внутри дела раунд по-прежнему привязан к узлу
     «2.1», а прокурор режима постановления видит «Этап 1.1-2 (уточнение)».
     """
-    text = str(label or "")
-    mode = getattr(case, "mode", "")
-    if not modes.is_decree(mode) or "-" not in text:
-        return text
-    node, _, tail = text.partition("-")
-    return f"{modes.node_display(mode, node)}-{tail}"
+    # v87.1: правило одно на все места печати — `gov_modes.shown_round_label`.
+    return modes.shown_round_label(label, getattr(case, "mode", ""))
 
 
 def save_caption(stage) -> str:
@@ -803,7 +802,11 @@ def node_state(case, kind) -> dict:
         "png": str(node.get("png", "") or ""),
         "done": bool(node.get("done")),
         "caption": node_caption(case) if etap else "",
-        "save_caption": save_caption(_norm_kind(etap, step)) if etap else "",
+        # v87.1: подписи из `node_state` читаются окном, поэтому номер узла и
+        # метка раунда — в нумерации режима (`shown_kind`,
+        # `modes.shown_round_label`), а не в служебной («2.1», «2.1-2»).
+        "save_caption": (save_caption(shown_kind(case, _norm_kind(etap, step)))
+                         if etap else ""),
         "can_run": False,
         "can_save": False,
         "hint": "",
@@ -813,7 +816,9 @@ def node_state(case, kind) -> dict:
             "ready": clarify_ready(case, _norm_kind(etap, step)) if etap else False,
             "rounds": len(clarify_rounds(case, _norm_kind(etap, step))),
             "closed": clarify_closed(case, _norm_kind(etap, step)),
-            "label": clarify_label(case, _norm_kind(etap, step)) if etap else "",
+            "label": (shown_clarify_label(
+                case, clarify_label(case, _norm_kind(etap, step)))
+                if etap else ""),
             "open": bool(clarify_open_round(case, _norm_kind(etap, step))),
             #: v69: ИИ прислал заголовок блока уточнения, а вопросы разобрать
             #: не удалось. Окно в этом состоянии говорит правду и предлагает
@@ -1211,8 +1216,12 @@ def adaptive_reason(case) -> str:
                            f"{where} («{declined}») — подэтап из остатка "
                            "цепочки исключается")
     if _clarify_answered_any(case):
+        # v87.1 (работа над ошибками): в надзорном режиме «этапа 2» нет —
+        # порядок называется так же, как в окне «Постановление Прокурора».
+        order = ("цепочки постановлений по существу"
+                 if modes.is_decree(getattr(case, "mode", "")) else "этапа 2")
         reasons.append("прокурор ответил на вопросы уточнения — новые сведения "
-                       "ещё не учтены в порядке этапа 2")
+                       f"ещё не учтены в порядке {order}")
     if not reasons:
         reasons.append("по делу получены новые сведения")
     return "; ".join(reasons)
@@ -1530,7 +1539,12 @@ def clarify_summary(case, kind) -> str:
         head = "ПОДЭТАПА " + shown_kind(case, kind)
     lines = [f"УТОЧНЕНИЯ {head} (вопрос — ответ):"]
     for row in rows:
-        label = str(row.get("label", "") or "").strip()
+        # v87.1 (работа над ошибками): «УТОЧНЕНИЯ ПОДЭТАПА 1.1 … раунд 1 ·
+        # 2.1-2» — заголовок блока уже в нумерации окна, а метка раунда
+        # оставалась служебной, и в одной заявке встречались оба счёта.
+        label = modes.shown_round_label(
+            str(row.get("label", "") or "").strip(),
+            getattr(case, "mode", ""))
         when = str(row.get("asked", "") or "").strip()
         head_bits = [bit for bit in (f"раунд {row.get('n')}", label, when) if bit]
         lines.append("  " + " · ".join(head_bits) + ":")
@@ -1701,15 +1715,19 @@ def context_block(case, current: str = "") -> str:
             lines.append(answer1)
         lines.append("")
     if decree:
-        # v83: нумерация раздела — как в окне «Постановление Прокурора», но
-        # первая строка заявки остаётся служебной: по ней промт определяет
-        # этап (п.9 и 8.1.2 промта 1.48).
+        # v83: нумерация раздела — как в окне «Постановление Прокурора».
+        # v87.1 (работа над ошибками): прежнее «первая строка заявки остаётся
+        # в служебной нумерации клиента» устарело — с v87 первая строка заявки
+        # надзорного режима печатается в нумерации окна («ЗАЯВКА НА
+        # ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ»), и противоречие
+        # сбивало ИИ («этап 2.1» при задании про подэтап 1.1).
         lines.append("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ — как в окне «Постановление "
                      "Прокурора»: цепочка постановлений по существу — «Этап 1», "
                      "её подэтапы — «1.1», «1.2», …; этапа решения по обращению "
                      "и этапа итога по обращению в этом режиме нет. Первая "
-                     "строка заявки остаётся в служебной нумерации клиента — "
-                     "этап определяй по ней.")
+                     "строка заявки, метки раундов уточнения и номера "
+                     "подэтапов — в этой же нумерации окна («1.1», «1.2»), "
+                     "служебной нумерации клиента («2.1», «2.2») в заявке нет.")
         lines.append("")
     elif state != STATE_ACCEPT:
         return "\n".join(lines).rstrip() + "\n"

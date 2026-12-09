@@ -46,6 +46,7 @@ from datetime import datetime
 from pathlib import Path
 
 import doc_render as render
+import gov_modes as modes   # v87.1: режим окна — на уровне модуля (см. ниже)
 import ogp_stages   # v86: раздел «УТОЧНЕНИЯ …» в заявке итогового дела
 
 #: Границы блока дела в ответе ИИ (как `===УТОЧНЕНИЕ ЭТАПА===` у уточнения).
@@ -609,6 +610,33 @@ def prosecutor_from_case(case) -> str:
     return ""
 
 
+def decree_against(case) -> str:
+    """Лицо надзорного режима: «Major Donald Mythic (LSPD, ОПЗ № 1000)».
+
+    v87.1 (работа над ошибками, `against_row`): в надзорном режиме обращения и
+    заявителя нет, поэтому строка заявки итогового «Дела» говорит, В ОТНОШЕНИИ
+    КОГО дело. Данные — те же, что у строки списка «Документ → Постановление
+    Прокурора» (`gov_case.case_row`): лицо, подразделение и номер сотрудника
+    из полей ответа ИИ. Один номер сотрудника печатается один раз.
+    """
+    if case is None:
+        return ""
+    fields = dict(getattr(case, "intake_fields", {}) or {})
+    who = str(fields.get("subject_name", "") or "").strip()
+    if not who:
+        keyword = getattr(case, "keyword", None)
+        if callable(keyword):
+            try:
+                who = str(keyword("subject_name") or "").strip()
+            except Exception:
+                who = ""
+    dept = str(fields.get("subject_department", "") or "").strip()
+    ident = str(fields.get("subject_id", "") or "").strip()
+    tail = ", ".join(part for part in
+                     (dept, f"ОПЗ № {ident}" if ident else "") if part)
+    return f"{who} ({tail})" if who and tail else who
+
+
 def case_applicant(case) -> str:
     """Заявитель обращения (v78).
 
@@ -912,15 +940,12 @@ def dossier_request(case, prosecutor: str, number: str = "",
     choice = destination_from_texts(*(getter() if callable(getter) else []))
     number = str(number or "").strip() or make_dossier_number(
         prosecutor, seq=_next_seq(case))
-    try:
-        import gov_modes as modes
-        mode_key = modes.normalize(mode)
-        decree = modes.is_decree(mode_key)
-        dative = REQUEST_CASE_DATIVE.get(
-            mode_key, REQUEST_CASE_DATIVE["review"])
-    except Exception:
-        decree = False
-        dative = REQUEST_CASE_DATIVE["review"]
+    # v87.1 (`gmodes_unbound_fix` распространён на все модули продукта):
+    # локальный `import gov_modes as modes` делал имя локальным во всей
+    # функции — любая строка выше импорта падала с UnboundLocalError.
+    mode_key = modes.normalize(mode)
+    decree = modes.is_decree(mode_key)
+    dative = REQUEST_CASE_DATIVE.get(mode_key, REQUEST_CASE_DATIVE["review"])
     section_keys = part_keys(part, parts)
     title_note = part_title(part, parts)
     source_label = ("ОПИСАНИЕ СИТУАЦИИ:" if decree else "ТЕКСТ ОБРАЩЕНИЯ:")
@@ -930,7 +955,13 @@ def dossier_request(case, prosecutor: str, number: str = "",
         + (f" ({title_note})" if title_note else ""),
         "",
         "Прокурор: " + str(prosecutor or ""),
-        "Заявитель: " + (case_applicant(case) or "не указан"),
+        # v87.1 (работа над ошибками, `supervision_preamble`): в надзорном
+        # режиме заявителя нет — строка «Заявитель: не указан» в заявке
+        # итогового «Дела» говорила языком рассмотрения обращения. Вместо неё
+        # печатаем, в отношении кого дело.
+        (("В отношении: " + (decree_against(case) or "не установлено"))
+         if decree else
+         ("Заявитель: " + (case_applicant(case) or "не указан"))),
         "",
         source_label,
         str(getattr(case, "appeal_raw", "") or "").strip(),
@@ -946,7 +977,10 @@ def dossier_request(case, prosecutor: str, number: str = "",
         "",
         "ВЫНЕСЕННЫЕ ПОСТАНОВЛЕНИЯ:",
         "\n".join(stages) or "  (нет)",
-        "ПОРЯДОК ЭТАПА 2:",
+        # v87.1: в надзорном режиме цепочка постановлений — это «Этап 1»,
+        # «этапа 2» в окне «Постановление Прокурора» нет.
+        ("ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1):" if decree
+         else "ПОРЯДОК ЭТАПА 2:"),
         "\n".join(plan) or "  (нет)",
         "",
         "УТОЧНЕНИЯ ЭТАПОВ И ПОДЭТАПОВ (вопрос — ответ прокурора):",
@@ -1050,12 +1084,9 @@ def dossier_clarify_request(case, fields: dict, notes, number: str,
     `auto_node_same_number`): уточнение не открывает новое дело, а дополняет
     прежнее — HTML и PNG пересобираются из нового ответа.
     """
-    try:
-        import gov_modes as modes
-        decree = modes.is_decree(mode)
-        case_caption = modes.case_caption(mode, case.number)
-    except Exception:
-        decree, case_caption = False, f"Обращение №{case.number}"
+    # v87.1 (`gmodes_unbound_fix` распространён на все модули продукта).
+    decree = modes.is_decree(mode)
+    case_caption = modes.case_caption(mode, case.number)
     lost = []
     for note in notes or []:
         if "не попали в раздел" in note:
@@ -1438,11 +1469,8 @@ def dossier_html(fields: dict, case_number: str = "", mode: str = "") -> str:
     # рассмотрении обращения и «Постановление №1» в постановлении прокурора.
     case_caption = ""
     if str(case_number or "").strip():
-        try:
-            import gov_modes as modes
-            case_caption = modes.case_caption(mode, case_number)
-        except Exception:
-            case_caption = f"Обращение №{case_number}"
+        # v87.1 (`gmodes_unbound_fix` распространён на все модули продукта).
+        case_caption = modes.case_caption(mode, case_number)
     marks: dict = {}
     parts = [
         "<!DOCTYPE html>",

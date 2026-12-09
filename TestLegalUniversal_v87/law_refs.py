@@ -602,10 +602,19 @@ def law_fact(key: str, group: str, default: str = "", base=None) -> str:
     return LAW_FACTS.get(key, {}).get(group, "") or default
 
 
-def preamble_basis(base=None) -> tuple:
-    """Три строки вводной части: Конституция, Закон об ОГП, Регламент + Устав."""
-    return (law_ref("preamble_constitution"), law_ref("preamble_gov_law"),
-            law_ref("preamble_reglament") + " и " + law_ref("preamble_charter"))
+def preamble_basis(base=None, mode: str = "") -> tuple:
+    """Три строки вводной части: Конституция, Закон об ОГП, Регламент + Устав.
+
+    v87.1 (работа над ошибками, `supervision_preamble`): в надзорном режиме
+    обращения нет, поэтому глава II Регламента подачи обращений из вводной
+    части не печатается — остаётся Устав Офиса Генерального Прокурора. Норма
+    не заменяется другой и не выдумывается: строка короче, а не иная. Если ИИ
+    прислал свои реквизиты (`preamble_basis`), печатаются они.
+    """
+    tail = law_ref("preamble_reglament") + " и " + law_ref("preamble_charter")
+    if str(mode or "").strip().lower() in ("decree", "постановление"):
+        tail = law_ref("preamble_charter")
+    return (law_ref("preamble_constitution"), law_ref("preamble_gov_law"), tail)
 
 
 # --------------------------------------------------------------------------- #
