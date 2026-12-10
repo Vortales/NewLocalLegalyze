@@ -788,14 +788,21 @@ class IbAnalysisTests(unittest.TestCase):
         self.assertEqual(gmodes.cases_dir("ib"), "cases")   # неизвестный → review
         self.assertNotIn("cases_ib", _src("gov_modes.py"))
 
-    def test_no_ib_document_in_the_menus(self):
+    def test_no_ib_function_in_the_menus(self):
         import documents_menu as dmenu
         keys = [str(row.get("key") or "") for row in dmenu.organizations()]
         self.assertIn("fib", keys)
         self.assertNotIn("ib", keys)
+        # Пин переписан в v89 (поручение пользователя `ib_placeholder`):
+        # правило v83 «интерфейс IB не добавляется» ослаблено — в разделе FIB
+        # виден документ «Постановление по ситуации», но он ЗАГЛУШКА: своего
+        # раздела `ib`, режима, бланка и нумерации у IB по-прежнему нет, а
+        # подпись говорит, что функция готовится.
         self.assertEqual([row["label"] for row in dmenu.documents_of("fib")],
-                         ["Постановление ID"])
-        self.assertNotIn("Постановление IB", _src("documents_menu.py"))
+                         ["Постановление ID", "Постановление по ситуации"])
+        self.assertIn("Функция «Постановление IB» готовится", dmenu.IB_NOTE)
+        self.assertEqual(
+            dmenu.department_for_action("fib", dmenu.ACTION_IB_DECREE), "")
         self.assertNotIn("Постановление IB", _src("postanovlenie_data.py"))
 
     def test_the_fib_profile_is_not_the_branch(self):

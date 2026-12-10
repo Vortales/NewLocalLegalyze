@@ -1175,7 +1175,10 @@ class AnswerFolderTests(unittest.TestCase):
             self.skipTest("общий архив материала ещё не собран")
         with tarfile.open(archive) as pack:
             names = pack.getnames()
-        for required in ("promt 1.53.txt", "ИСПРАВЛЕНИЯ_v88.md",
+        # Пин переписан в v89 (правило 12): общий архив материала собирается
+        # для ТЕКУЩЕГО выпуска — в v89 это `promt 1.54.txt` и
+        # `ИСПРАВЛЕНИЯ_v89.md`, архив v88 из «Ответ» удалён.
+        for required in ("promt 1.54.txt", "ИСПРАВЛЕНИЯ_v89.md",
                          "НАВИГАЦИЯ.md", "АУДИТ_отвергнутые_решения.md",
                          "Рекомендация.txt"):
             with self.subTest(required=required):

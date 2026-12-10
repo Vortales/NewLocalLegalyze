@@ -228,11 +228,19 @@ class FibIdDocumentTests(unittest.TestCase):
     def test_menu_section_fib_carries_the_document(self):
         import documents_menu as dmenu
         docs = dmenu.documents_of("fib")
-        self.assertEqual(len(docs), 1)
+        # Пин переписан в v89 (поручение пользователя `ib_placeholder`): в
+        # разделе FIB каталога «Документы» занято место под документ
+        # «Постановление по ситуации» сотрудника Intelligence Branch —
+        # функции «Постановление IB» пока нет, действие показывает подпись
+        # `dmenu.IB_NOTE`. «Постановление ID» остаётся первым документом
+        # раздела, и ведомство по-прежнему жёстко привязано только к нему.
         self.assertEqual(docs[0]["label"], "Постановление ID")
         self.assertEqual(docs[0]["department"], "FIB")
         self.assertEqual(dmenu.department_for_action("fib", "iad"), "FIB")
         self.assertEqual(dmenu.organization_of_department("FIB"), "fib")
+        self.assertEqual([row["label"] for row in docs[1:]],
+                         ["Постановление по ситуации"])
+        self.assertEqual(docs[1]["action"], dmenu.ACTION_IB_DECREE)
 
     def test_profile_reads_like_the_department(self):
         # v83 (пункт 1 «Обратная связь.docx», решения `fib_vedomstvo` и
