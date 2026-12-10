@@ -433,8 +433,9 @@ class OneCallTests(unittest.TestCase):
     def test_stage_button_sends_the_document_request(self):
         action = _method(self.ui, "_run_main_action")
         self.assertIn("self._send_node_document(kind", action)
-        # v87 (`request_name_mode_number`): номер — в нумерации окна.
-        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', action)
+        # Пин переписан в v88 (решение `flat_chain`): номер — в нумерации
+        # окна, а окно показывает плоскую цепочку шагов («Заявка (Шаг 3).txt»).
+        self.assertIn('request_name=f"Заявка ({shown}).txt"', action)
         sender = _method(self.ui, "_send_node_document")
         self.assertIn("cases.node_document_request(", sender)
         self.assertIn("pending_send.build_record(", sender)

@@ -129,7 +129,8 @@ class StageOneTests(unittest.TestCase):
         case.apply_chains(ogp_stages.split_chains(CHAINS_ANSWER))
         self.assertFalse(ogp_stages.node_state(case, "3")["can_run"])
         self.assertIn("не наступают", ogp_stages.node_state(case, "3")["hint"])
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 1")
+        # Пин переписан в v88 (`flat_chain`): «Этап 1» → «Шаг 1».
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 1")
 
 
 class ChainSwitchTests(unittest.TestCase):
@@ -180,28 +181,48 @@ class CaptionTests(unittest.TestCase):
     """Подпись главной кнопки — активный узел."""
 
     def test_captions_follow_the_chain(self):
+        # Пин переписан в v88 (решение пользователя `flat_chain`): окно
+        # показывает одну плоскую цепочку — «Шаг 2», «Шаг 3», «Шаг 4 —
+        # Завершение обращения» — вместо «Этап 2.1 / Этап 2.2 / Этап 3».
         case = _case_with_chains()
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.1")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 2")
         case.set_work_node("2.1", answer="ответ", done=True)
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
         case.set_work_node("2.2", answer="ответ", done=True)
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 3")
+        self.assertEqual(ogp_stages.node_caption(case),
+                         "Шаг 4 — Завершение обращения")
 
     def test_new_case_shows_stage_one(self):
+        # Пин переписан в v88 (`flat_chain`): первый шаг рассмотрения
+        # обращения — «Шаг 1» (решение по обращению).
         case = gc.GovCase(number="1", appeal_raw="текст")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 1")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 1")
 
     def test_empty_appeal_has_no_run(self):
         case = gc.GovCase(number="1")
         self.assertFalse(ogp_stages.node_state(case, "1")["can_run"])
 
     def test_save_captions(self):
+        # Пин переписан в v88 (`flat_chain`): подпись формирования — «для Шага
+        # N» в родительном падеже; служебный узел «3» без размера цепочки
+        # печатается словом шага завершения обращения.
         self.assertEqual(ogp_stages.save_caption("1"),
-                         "Сформировать постановление для Этапа 1")
+                         "Сформировать постановление для Шага 1")
         self.assertEqual(ogp_stages.save_caption("2.3"),
-                         "Сформировать постановление для Этапа 2.3")
+                         "Сформировать постановление для Шага 4")
         self.assertEqual(ogp_stages.save_caption("3"),
-                         "Сформировать постановление для Этапа 3")
+                         "Сформировать постановление для шага завершения "
+                         "обращения")
+
+    def test_save_captions_follow_the_case(self):
+        """v88 (`flat_chain`): подпись по делу знает размер цепочки."""
+        case = _case_with_chains()
+        self.assertEqual(ogp_stages.save_caption_for(case, "1"),
+                         "Сформировать постановление для Шага 1")
+        self.assertEqual(ogp_stages.save_caption_for(case, "2.1"),
+                         "Сформировать постановление для Шага 2")
+        self.assertEqual(ogp_stages.save_caption_for(case, "3"),
+                         "Сформировать постановление для Шага 4")
 
 
 class OrderTests(unittest.TestCase):
@@ -279,11 +300,14 @@ class ContextTests(unittest.TestCase):
         case.set_work_node("2.1", input="что было на записи",
                            answer="ПОСТАНОВИЛ: истребовать")
         text = ogp_stages.context_block(case, "2.2")
-        self.assertIn("ЭТАП 1 — решение: принятие", text)
+        # Пин переписан в v88 (`flat_chain`): память дела печатается шагами —
+        # «ШАГ 1 — решение», «ШАГ 2 — название», «ВАРИАНТЫ ЦЕПОЧКИ ШАГОВ».
+        self.assertIn("СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих шагов):", text)
+        self.assertIn("ШАГ 1 — решение: принятие", text)
         self.assertIn("ст. 14 Регламента", text)
-        self.assertIn("ПОДЭТАП 2.1", text)
+        self.assertIn("ШАГ 2 — ", text)
         self.assertIn("ПОСТАНОВИЛ: истребовать", text)
-        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2", text)
+        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ШАГОВ:", text)
 
     def test_current_input_is_not_duplicated(self):
         case = _case_with_chains()
@@ -297,9 +321,11 @@ class ContextTests(unittest.TestCase):
         case.set_work_node("2.1", answer="ответ", done=True)
         case.set_node_input("2.2", "оператор подтвердил, что запись есть")
         text = gc.node_request(case, "2.2", "Прокурор X")
-        self.assertIn("этап 2.2", text.lower())
+        # Пин переписан в v88 (`flat_chain`): узел «2.2» цепочки из двух шагов
+        # — это «Шаг 3», а прежний «ПОДЭТАП 2.1» печатается как «ШАГ 2».
+        self.assertIn("шаг 3", text.lower())
         self.assertIn("оператор подтвердил", text)
-        self.assertIn("ПОДЭТАП 2.1", text)
+        self.assertIn("ШАГ 2 — ", text)
         self.assertIn("ЗАДАЧА", text)
         self.assertNotIn("текущий ввод", text)
 
@@ -649,11 +675,11 @@ class FormSourceTests(unittest.TestCase):
                         self.ui.index("def _save_node_document")]
         self.assertIn("_send_node_document", block)
         self.assertNotIn("print_node_document", block)
-        # v87 (`request_name_mode_number`): номер этапа в имени файла заявки —
-        # в нумерации окна (`gov_modes.node_display`), поэтому в папке «Этап 1.1
-        # — возбуждение УД» лежит «Заявка (Этап 1.1).txt», а не «(Этап 2.1)».
-        self.assertIn("shown = modes.node_display(self.mode, kind)", block)
-        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', block)
+        # Пин переписан в v88 (`flat_chain`): имя файла заявки — в нумерации
+        # окна, а окно показывает плоскую цепочку шагов: в папке «Шаг 1 —
+        # возбуждение УД» лежит «Заявка (Шаг 1).txt».
+        self.assertIn("shown = steps.caption_by_case(self.case, kind)", block)
+        self.assertIn('request_name=f"Заявка ({shown}).txt"', block)
 
     def test_requisites_use_grid(self):
         block = self.ui[self.ui.index("def _build_requisites"):

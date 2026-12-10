@@ -388,10 +388,14 @@ class AdaptiveRequestSampleTests(unittest.TestCase):
         self.assertIn(ogp_chain.PLAN_END, self.request)
 
     def test_sample_lines_are_numbered(self):
-        self.assertIn("1. <название подэтапа дословно из текущего порядка>",
-                      self.request)
-        self.assertIn("2. <название следующего подэтапа>", self.request)
-        self.assertIn("3. <название нового подэтапа", self.request)
+        # Пин переписан в v88 (пункт 2 блока промта 1.53, решение
+        # `ai_named_steps`): строка плана несёт название шага, вид деятельности
+        # и «ЗАЧЕМ:», а не «название подэтапа — зачем».
+        self.assertIn("1. <название шага дословно из текущего порядка> — "
+                      "<вид деятельности> — ЗАЧЕМ:", self.request)
+        self.assertIn("2. <название следующего шага> — <вид деятельности> — "
+                      "ЗАЧЕМ:", self.request)
+        self.assertIn("3. <название нового шага", self.request)
 
     def test_requirements_are_spelled_out(self):
         self.assertIn("ФОРМАТ ОТВЕТА — скопируй эти строки ПОСИМВОЛЬНО:",
@@ -400,7 +404,8 @@ class AdaptiveRequestSampleTests(unittest.TestCase):
         self.assertIn("три знака «=» с обеих сторон обязательны", self.request)
         self.assertIn("каждый шаг — отдельной НУМЕРОВАННОЙ строкой",
                       self.request)
-        self.assertIn("дословно из раздела «ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2»",
+        # Пин переписан в v88 (`flat_chain`): порядок один на оба режима.
+        self.assertIn("дословно из раздела «ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ШАГОВ»",
                       self.request)
 
     def test_other_answer_markers_are_still_absent(self):

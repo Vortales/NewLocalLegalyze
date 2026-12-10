@@ -182,12 +182,14 @@ class FormSourceTests(unittest.TestCase):
 
     def test_main_button_is_etap(self):
         src = _src("postanovlenie_prokuror_ui.py")
-        self.assertIn('QPushButton("Этап 1")', src)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): главная
+        # кнопка создаётся подписью первого шага плоской цепочки.
+        self.assertIn('QPushButton(steps.caption_of(1))', src)
         self.assertIn("self.form_btn", src)
         self.assertIn("_run_main_action", src)
         self.assertIn("_refresh_main_action", src)
-        # «Проверка ИИ» осталась только как возврат на этап 1
-        self.assertIn('QPushButton("Вернуться на этап 1")', src)
+        # «Проверка ИИ» осталась только как возврат на шаг 1
+        self.assertIn('f"Вернуться на {steps.caption_of(1).lower()}"', src)
         self.assertNotIn('QPushButton("Проверка ИИ")', src)
 
     def test_requisites_are_shared_block_below_tabs(self):

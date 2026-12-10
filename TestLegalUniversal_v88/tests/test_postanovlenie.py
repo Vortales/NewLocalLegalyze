@@ -3175,11 +3175,12 @@ class V42CaseTests(unittest.TestCase):
     # ── форма ───────────────────────────────────────────────────────────
     def test_form_has_check_button_and_no_preview(self):
         src = (_P("postanovlenie_prokuror_ui.py")).read_text(encoding="utf-8")
-        # v61: «Проверка ИИ» стала главной кнопкой «Этап 1» (она же «Этап 2»,
-        # «Этап 3» по ходу дела), поэтому проверяем оба входа: главную кнопку
-        # этапа и перепроверку («Вернуться на этап 1»).
-        self.assertIn('QPushButton("Этап 1")', src)
-        self.assertIn('QPushButton("Вернуться на этап 1")', src)
+        # v61: «Проверка ИИ» стала главной кнопкой шага. Пин переписан в v88
+        # (решение пользователя `flat_chain`): главная кнопка создаётся
+        # подписью «Шаг 1» и по ходу дела зовёт «Шаг 2», «Шаг 3» …, а
+        # перепроверка — «Вернуться на шаг 1».
+        self.assertIn('QPushButton(steps.caption_of(1))', src)
+        self.assertIn('f"Вернуться на {steps.caption_of(1).lower()}"', src)
         self.assertIn("_intake_check", src)
         self.assertIn("_force_accept", src)
         # v42: лишние кнопки убраны

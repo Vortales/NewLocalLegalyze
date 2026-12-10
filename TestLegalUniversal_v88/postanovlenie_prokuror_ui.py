@@ -60,6 +60,7 @@ import postanovlenie_data as pdata
 import postanovlenie_prokuror_data as gdata
 import gov_case as cases
 import gov_modes as modes   # v80: обращение / постановление прокурора
+import gov_steps as steps   # v88: плоская нумерация «Шаг N»
 import doc_layout as dl
 import ogp_chain
 import ogp_flow
@@ -800,13 +801,14 @@ class PostanovlenieProkuroraDialog(QDialog):
         self.resend_btn.clicked.connect(
             lambda _c=False: self.resend_requested.emit())
         buttons.addWidget(self.resend_btn)
-        # v61 (замечание пользователя): «Проверка ИИ» должна быть на месте «Сформировать»
-        # «Сформировать» и называться «Этап 1»; как только этап 1 выполнен,
-        # кнопка меняет название на «Этап 2», а после всей цепочки — на
-        # «Этап 3». Поэтому главная кнопка одна и сама знает свой этап.
-        self.form_btn = QPushButton("Этап 1")
+        # v61 (замечание пользователя): главная кнопка одна и сама знает свой
+        # шаг. v88 (решение `flat_chain`): название — «Шаг N» плоской цепочки,
+        # а не «Этап 1 / Этап 2 / Этап 3»; первое нажатие на шаг открывает
+        # раунд уточнения, следующие формируют постановление (решение
+        # `clarify_on_step_press`).
+        self.form_btn = QPushButton(steps.caption_of(1))
         self.form_btn.setObjectName("Primary")
-        self.form_btn.setToolTip("Этап 1: Проверка ИИ")
+        self.form_btn.setToolTip(f"{steps.caption_of(1)}: Проверка ИИ")
         self.form_btn.setEnabled(False)
         self.form_btn.clicked.connect(lambda _c=False: self._run_main_action())
         buttons.addWidget(self.form_btn)
@@ -949,13 +951,18 @@ class PostanovlenieProkuroraDialog(QDialog):
         # Главная кнопка отправляет заявку итогового дела — то же действие, что
         # кнопка «Собрать дело» в окне «Постановления» (решение `badge_only`:
         # обе кнопки остаются, действие одно).
-        dossier_step = (not clarify) and caption == ogp_stages.DOSSIER_CAPTION
+        # v88 (`flat_chain`, `ai_decides_final_step`): «Дело» — ПОСЛЕДНИЙ ШАГ
+        # цепочки, и его подпись содержит номер («Шаг 8 — Дело»), поэтому шаг
+        # определяется признаком `ogp_stages.dossier_step`, а не сравнением
+        # подписей.
+        dossier_step = (not clarify) and ogp_stages.dossier_step(self.case)
         if clarify:
             hint = ogp_stages.clarify_hint(self.case)
         elif dossier_step:
-            hint = ("Этап 4 — итоговое дело: заявка уходит в ИИ, дело "
-                    "печатается страницами PNG, рядом ложится страница HTML. "
-                    + ogp_stages.close_caption(self.case) + " можно после этого")
+            hint = ("Последний шаг — итоговое «Дело»: заявка уходит в ИИ, "
+                    "дело печатается страницами PNG, рядом ложится страница "
+                    "HTML. " + ogp_stages.close_caption(self.case)
+                    + " можно после этого")
         elif closing:
             closed = str(getattr(self.case, "status", "") or "") == "closed"
             word = modes.text(self.mode, "case_word") or "Обращение"
@@ -968,9 +975,9 @@ class PostanovlenieProkuroraDialog(QDialog):
                         "дело собрано: закрыть дело (помечается отработанным, "
                         "браузер перезагружается с чистым чатом)")
             else:
-                hint = ("Этапы 3 и 4 выполнены: закрыть обращение (дело "
-                        "помечается отработанным, браузер перезагружается с "
-                        "чистым чатом)")
+                hint = ("Предпоследний и последний шаги выполнены: закрыть "
+                        "обращение (дело помечается отработанным, браузер "
+                        "перезагружается с чистым чатом)")
         else:
             hint = node.get("hint", "")
         # v84 (`wait_state`): заявка в полёте — подпись кнопки НЕ меняется,
@@ -1070,17 +1077,19 @@ class PostanovlenieProkuroraDialog(QDialog):
                 QMessageBox.information(
                     self, ogp_stages.close_caption(self.case),
                     f"{self._case_ref()} нельзя закрыть: {blocked}."
-                    "\n\nСначала соберите итоговое дело — четвёртый этап "
-                    "«Дело».")
+                    "\n\nСначала соберите итоговое дело — последний шаг "
+                    "цепочки «Дело».")
                 return
             self._close_case_requested()
             return
         # v76 (решения пользователя `stage4_manual` и `clarify_first`):
         # четвёртый этап — «Дело». Слой уточнения этапа 3 проверяется ниже и
         # идёт ПЕРЕД «Делом»: порядок «уточнение → Дело → закрыть обращение».
+        # v88 (решения `flat_chain` и `ai_decides_final_step`): подпись
+        # последнего шага несёт его сквозной номер («Шаг 8 — Дело»), поэтому
+        # ветка сверяется не с подписью кнопки, а с признаком шага.
         if (not ogp_stages.clarify_target(self.case)
-                and ogp_stages.node_caption(self.case)
-                == ogp_stages.DOSSIER_CAPTION):
+                and ogp_stages.dossier_step(self.case)):
             self._dossier_build_requested()
             return
         # v68: слой уточнения — главный шаг адаптивного дела после документа
@@ -1121,12 +1130,11 @@ class PostanovlenieProkuroraDialog(QDialog):
                     return
         # v67 (п.3): один запрос — заявка на документ узла. Её ответ и есть
         # ответ узла: он пишется в поле 2 «Обстоятельств» и печатается в PNG.
-        # v87 (`request_name_mode_number`): имя файла заявки — в нумерации
-        # окна («Этап 1.1»), а не служебного узла («Этап 2.1»): в надзорном
-        # режиме этапа 2 нет (выгрузка 86: «Заявка (Этап 2.1).txt» лежала в
-        # папке «Этап 1.1 — возбуждение УД»).
-        shown = modes.node_display(self.mode, kind)
-        self._send_node_document(kind, request_name=f"Заявка (Этап {shown}).txt")
+        # v87 (`request_name_mode_number`), v88 (`flat_chain`): имя файла
+        # заявки — в нумерации окна, а окно показывает плоскую цепочку шагов
+        # («Заявка (Шаг 2).txt» в папке «Шаг 2 — возбуждение УД»).
+        shown = steps.caption_by_case(self.case, kind) or steps.SITUATION_WORD
+        self._send_node_document(kind, request_name=f"Заявка ({shown}).txt")
 
     # ------------------------------------------- v62: «Сформировать» для узла
 
@@ -1179,10 +1187,9 @@ class PostanovlenieProkuroraDialog(QDialog):
         stage_index = self.case.stage_number(stage_kind)
         step_number = int(kind.split(".")[-1]) if kind.startswith("2.") else 0
         doc = self._collect(kind)
-        # v83 (`decree_wording`): «Этап 1.2 · Постановление №1», а не
-        # «Этап 2.2 …» — подпись читается в форме и в «Повторить отправку».
-        title = {"1": "Этап 1", "3": "Этап 3"}.get(
-            kind, f"Этап {modes.node_display(self.mode, kind)}")
+        # v83 (`decree_wording`), v88 (`flat_chain`): «Шаг 2 · Постановление
+        # №1» — подпись читается в форме и в «Повторить отправку».
+        title = steps.caption_by_case(self.case, kind) or kind
         caption = f"{title_prefix} · {title}" if title_prefix else title
         try:
             folder = cases.node_folder(
@@ -1328,10 +1335,11 @@ class PostanovlenieProkuroraDialog(QDialog):
         # Эта кнопка остаётся отдельной: ею можно ПЕРЕпроверить обращение,
         # не сбивая цепочку этапа 2 (замечание пользователя: «с возможностью
         # вернуться на 1 этап»).
-        self.intake_btn = QPushButton("Вернуться на этап 1")
+        # v88 (решение `flat_chain`): возврат — на ШАГ 1 плоской цепочки.
+        self.intake_btn = QPushButton(f"Вернуться на {steps.caption_of(1).lower()}")
         self.intake_btn.setToolTip(
             "Перепроверить обращение ИИ: принято к производству или отказано "
-            "(возврат на этап 1)")
+            f"(возврат на {steps.caption_of(1).lower()})")
         self.intake_btn.clicked.connect(lambda _c=False: self._intake_check())
         top.addWidget(self.intake_btn)
         layout.addLayout(top)
@@ -1523,18 +1531,16 @@ class PostanovlenieProkuroraDialog(QDialog):
         # (решение `optional`): рядом всегда есть «Пропустить уточнение».
         adapt_row = QHBoxLayout()
         adapt_row.setSpacing(6)
-        self.clarify_btn = QPushButton("Уточнение…")
-        self.clarify_btn.setToolTip(
-            "Окно «Уточнение»: вопросы ИИ по последнему вынесенному этапу "
-            "(варианты ответа и свой текст) и второй слой — «Что стало "
-            "известно (ввод прокурора)»")
-        self.clarify_btn.clicked.connect(
-            lambda _c=False: self._toggle_clarify_window())
-        adapt_row.addWidget(self.clarify_btn)
+        # v88 (решения пользователя `clarify_on_step_press` и `one_button`):
+        # отдельной кнопки «Уточнение…» в строке шага НЕТ. Раунд открывается
+        # ПЕРВЫМ нажатием на кнопку «Шаг N — название от ИИ», а следующие
+        # нажатия формируют постановление. В строке шага остаются кнопка шага и
+        # «Повторить отправку».
         self.clarify_skip_btn = QPushButton("Пропустить уточнение")
         self.clarify_skip_btn.setToolTip(
-            "«Достаточно — действовать по имеющейся информации»: уточнения по "
-            "этапу закончены, порядок цепочки продолжается как прежде")
+            "«Достаточно — действовать по имеющейся информации»: стоп-кран "
+            "прокурора (решение `unlimited_with_brake`) — раунды этого шага "
+            "закрываются, порядок цепочки продолжается по имеющимся сведениям")
         self.clarify_skip_btn.clicked.connect(
             lambda _c=False: self._skip_clarify())
         adapt_row.addWidget(self.clarify_skip_btn)
@@ -1812,29 +1818,32 @@ class PostanovlenieProkuroraDialog(QDialog):
         # пустом `state`, то есть в постановлении прокурора ВСЕГДА, и затирала
         # текст, который ставит `_apply_mode_stages`: прокурору предлагали
         # решить судьбу обращения, которого в этом режиме нет.
+        # v88 (решение `flat_chain`): подсказка говорит о ШАГАХ одной цепочки.
         if modes.is_decree(self.mode):
             if not (case.work_chains or case.work_plan):
                 return ("Прокурор сам описал ситуацию и сам выносит "
-                        "постановления: нажмите «Этап 1» — ИИ оценит полноту "
-                        "описания и предложит цепочку постановлений по "
-                        "существу.")
+                        "постановления: нажмите главную кнопку — ИИ оценит "
+                        "полноту описания и назовёт цепочку шагов, включая "
+                        "первый шаг (решение `ai_names_first_step_decree`).")
             return ("Прокурор сам описал ситуацию и сам выносит постановления: "
-                    "цепочка идёт по существу, обращение не подаётся. "
-                    "Подэтапы выносятся строго по порядку: «"
+                    "цепочка шагов идёт по существу, обращение не подаётся. "
+                    "Шаги выносятся строго по порядку: «"
                     + ogp_stages.node_caption(case) + "».")
         if not state:
-            return "Нажмите «Этап 1» — ИИ решит судьбу обращения."
+            return (f"Нажмите «{ogp_stages.first_caption(case)}» — ИИ решит "
+                    "судьбу обращения.")
         if ogp_stages.stage1_closes(state):
-            return (f"Этап 1: {ogp_stages.stage1_label(state)} — дело закрыто, "
-                    "этапы 2 и 3 не наступают. Решение можно изменить кнопками "
-                    "выше, тогда цепочка вернётся.")
+            return (f"{steps.caption_of(1)}: {ogp_stages.stage1_label(state)} "
+                    "— дело закрыто, дальнейшие шаги не наступают. Решение "
+                    "можно изменить кнопками выше, тогда цепочка вернётся.")
         if not case.work_chains and not case.work_plan:
             # v66: причину блокировки не прячем, предлагаем ручной повтор.
-            return ("Обращение принято, но варианты цепочки этапа 2 от ИИ не "
-                    "получены — этап 2 не открывается. Нажмите «Этап 1» (или "
-                    "«Проверить ещё раз»), чтобы запросить цепочки повторно; "
-                    "локально они не выдумываются. Этап 3 по делу без цепочки "
-                    "не наступает.")
+            return ("Обращение принято, но варианты цепочки шагов от ИИ не "
+                    "получены — следующий шаг не открывается. Нажмите «"
+                    + ogp_stages.first_caption(case) + "» (или «Проверить ещё "
+                    "раз»), чтобы запросить цепочку повторно; локально она не "
+                    "выдумывается. Предпоследний шаг по делу без цепочки не "
+                    "наступает.")
         return ""
 
     def _refresh_chain_picker(self) -> None:
@@ -1857,48 +1866,58 @@ class PostanovlenieProkuroraDialog(QDialog):
             self.chain_why.setText(str(active.get("why", "") or ""))
 
     def _refresh_plan_list(self) -> None:
-        """Список подэтапов активной цепочки с отметками и индикатором PNG."""
+        """ОДНА плоская цепочка шагов с отметками (v88, решение `flat_chain`).
+
+        Прежнее деление на «Этап 1 / Этап 2.1 … / Этап 3» убрано: список
+        показывает всю последовательность шагов дела — «Шаг 1», «Шаг 2», … —
+        вместе с предпоследним шагом (завершение обращения) и последним
+        («Дело»). Названия постановлений и вид деятельности печатаются
+        дословно из ответа ИИ (решение `ai_named_steps`).
+        """
         case = self.case
         self.plan_list.blockSignals(True)
         self.plan_list.clear()
-        for step in case.work_plan:
-            number = int(step.get("n") or 0)
-            node = case.work_node(f"2.{number}")
-            answered = bool(str(node.get("answer", "") or "").strip())
-            mark = "✓" if answered and node.get("done") else "•"
-            # v80, пункт 4.1: номер подэтапа показывается в нумерации режима
-            # («1.1» в постановлении прокурора), а внутри дела остаётся «2.N».
-            shown = modes.node_display(self.mode, f"2.{number}")
-            parts = [f"{mark} {shown}. {step.get('title', '')}"]
-            if node.get("png"):
-                parts.append("PNG сформирован")
-            elif answered:
-                parts.append("PNG не сформирован")
-            if node.get("stale"):
-                parts.append("ввод изменён — прогоните снова")
-            # v68: раунды уточнения видны в списке подэтапов (решение
-            # пользователя `separate`: ответы живут в узле, а не в поле «Что
-            # стало известно»).
-            rounds = len(ogp_stages.clarify_rounds(self.case, f"2.{number}"))
-            if rounds:
-                closed = ogp_stages.clarify_closed(self.case, f"2.{number}")
-                parts.append(f"уточнение: {rounds} раунд"
-                             + (" (достаточно)" if closed else ""))
+        try:
+            rows = ogp_stages.chain_rows(case)
+        except Exception:
+            diag.exception("ui.gov.chain_rows")
+            rows = []
+        for row in rows:
+            number = int(row.get("index") or 0)
+            mark = "✓" if row.get("done") else ("◀" if row.get("press")
+                                                == "clarify" else "•")
+            parts = [f"{mark} {row.get('row', '')}"]
+            parts.extend(str(item) for item in (row.get("state") or []))
             text = "  ·  ".join(parts)
-            if step.get("why"):
-                text += f" — {step.get('why')}"
             item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, number)
-            if node.get("stale"):
-                item.setForeground(QBrush(QColor("#f59e0b")))
-            elif answered:
+            item.setData(Qt.ItemDataRole.UserRole, row.get("kind", ""))
+            item.setData(Qt.ItemDataRole.UserRole + 1, number)
+            item.setToolTip(
+                f"Первое нажатие на «{row.get('caption', '')}» открывает раунд "
+                "уточнения, следующие — формируют постановление (решение "
+                "`clarify_on_step_press`).")
+            if row.get("press") == "clarify":
+                item.setForeground(QBrush(QColor("#60a5fa")))
+            elif row.get("done"):
                 item.setForeground(QBrush(QColor("#34d399")))
             self.plan_list.addItem(item)
         self.plan_list.blockSignals(False)
         if hasattr(self, "step_hint"):
             self.step_hint.setText(self._step_hint_text())
-        number = case.work_step or case.next_work_step()
-        self._select_plan_row(number)
+        self._select_active_plan_row()
+
+    def _select_active_plan_row(self) -> None:
+        """Выделяет строку активного шага (по служебному узлу)."""
+        if not hasattr(self, "plan_list"):
+            return
+        kind = self._active_node_kind()
+        for row in range(self.plan_list.count()):
+            item = self.plan_list.item(row)
+            if str(item.data(Qt.ItemDataRole.UserRole) or "") == str(kind):
+                self.plan_list.blockSignals(True)
+                self.plan_list.setCurrentItem(item)
+                self.plan_list.blockSignals(False)
+                return
 
     # --------------------------------------------------- v82: подписи режима
     def _case_ref(self, number=None) -> str:
@@ -1995,25 +2014,28 @@ class PostanovlenieProkuroraDialog(QDialog):
         self._mark_request_sent(str(what or "Постановление"))
 
     def _node_caption(self, node) -> str:
-        """Подпись «Сформировать постановление для Этапа N» в нумерации режима.
+        """Подпись «Сформировать постановление для Шага N» (v88, `flat_chain`).
 
-        v80, пункт 4.1: в постановлении прокурора цепочка по существу — «Этап
-        1», поэтому подпись читается как «…для Этапа 1.1»; в рассмотрении
-        обращения — как прежде («…для Этапа 2.1»). Номер внутри дела не
-        меняется (`gov_modes.node_display`).
+        Номер шага — сквозной: в рассмотрении обращения узел «2.1» — это «Шаг 2»,
+        в постановлении прокурора — «Шаг 1». Служебный узел дела не меняется.
         """
-        return ogp_stages.save_caption(modes.node_display(self.mode, node))
+        return ogp_stages.save_caption_for(self.case, node)
 
     def _step_hint_text(self) -> str:
+        """Подсказка к активному шагу плоской цепочки (v88, `flat_chain`)."""
         case = self.case
         if not case.work_plan:
-            return "Цепочки подэтапов пока нет."
+            return (f"{ogp_stages.CHAIN_CAPTION} не получена: нажмите главную "
+                    "кнопку — ИИ определит порядок шагов по описанию ситуации"
+                    if modes.is_decree(self.mode) else
+                    "Цепочки шагов пока нет.")
         number = case.next_work_step()
         if not number:
             if modes.is_decree(self.mode):
-                # v80: этапа итога по обращению нет — дальше формируют «Дело».
-                return ("Все подэтапы пройдены — можно формировать «Дело».")
-            return "Все подэтапы пройдены — можно выполнять этап 3."
+                return ("Все шаги цепочки пройдены — можно формировать "
+                        "последний шаг «Дело».")
+            return ("Все шаги цепочки пройдены — впереди предпоследний шаг "
+                    "(завершение обращения).")
         state = ogp_stages.node_state(case, f"2.{number}")
         return state.get("hint", "")
 
@@ -2022,11 +2044,14 @@ class PostanovlenieProkuroraDialog(QDialog):
         if not state or ogp_stages.stage1_closes(state):
             return ""
         node = case.work_node("3")
+        label = ogp_stages.steps.row_label(case, "3") or "Шаг завершения обращения"
         if node.get("answer"):
-            return "Решение ИИ по этапу 3 получено — нажмите «Сформировать», чтобы напечатать .png."
+            return (f"Решение ИИ по «{label}» получено — нажмите «Сформировать», "
+                    "чтобы напечатать .png.")
         if ogp_stages.node_state(case, "3").get("can_run"):
-            return "Этап 3 открыт: нажмите «Этап 3» — ИИ сам выберет вид завершения."
-        return "Этап 3 откроется после прохождения всех подэтапов этапа 2."
+            return (f"«{label}» открыт: нажмите кнопку шага — ИИ сам выберет вид "
+                    "завершения.")
+        return (f"«{label}» откроется после прохождения всех шагов цепочки.")
 
     def _refresh_save_indicators(self) -> None:
         """Кнопки «Сформировать» и индикаторы PNG по каждому узлу (v62)."""
@@ -2036,21 +2061,20 @@ class PostanovlenieProkuroraDialog(QDialog):
             getattr(self, "stage1_save", None),
             getattr(self, "stage1_png", None),
             ogp_stages.node_state(case, "1"),
-            ogp_stages.save_caption("1"))
+            ogp_stages.save_caption_for(case, "1"))
         number = int(case.work_step or case.next_work_step() or 0)
         node = case.work_node(f"2.{number}") if number else {}
         self._set_save_state(
             getattr(self, "step_save", None),
             getattr(self, "step_png", None),
             ogp_stages.node_state(case, f"2.{number}" if number else ""),
-            ogp_stages.save_caption(
-                modes.node_display(self.mode,
-                                   f"2.{number}" if number else "2.1")))
+            ogp_stages.save_caption_for(case,
+                                        f"2.{number}" if number else "2.1"))
         self._set_save_state(
             getattr(self, "stage3_save", None),
             getattr(self, "stage3_png", None),
             ogp_stages.node_state(case, "3"),
-            ogp_stages.save_caption("3"))
+            ogp_stages.save_caption_for(case, "3"))
         if hasattr(self, "step_save_caption") and number:
             self.step_save_caption.setText(self._node_caption(f"2.{number}"))
         if hasattr(self, "order_btn"):
@@ -2143,7 +2167,8 @@ class PostanovlenieProkuroraDialog(QDialog):
         self.cases.save(self.case)
         self._refresh_case_view()
         self._sync_right_window()
-        self.status.setText(f"Этап 1: {ogp_stages.stage1_label(state)}")
+        self.status.setText(
+            f"{steps.caption_of(1)}: {ogp_stages.stage1_label(state)}")
 
     # ------------------------------------------- v62: ручной порядок подэтапов
 
@@ -2316,8 +2341,11 @@ class PostanovlenieProkuroraDialog(QDialog):
             else:
                 request_text = cases.clarify_request(
                     self.case, kind, self._prosecutor_name())
+                # v88 (`flat_chain`): метка раунда в имени файла — в плоской
+                # нумерации окна, поэтому размер цепочки обязателен: без него
+                # узел «3» печатался бы как «Шаг 2».
                 request_name = cases.clarify_request_name(
-                    kind, rounds, self.mode)
+                    kind, rounds, self.mode, steps.plan_size(self.case))
             request_path = folder / request_name
             request_path.write_text(request_text, encoding="utf-8")
             appeal_path = ai_request.write_appeal_file(
@@ -2344,7 +2372,8 @@ class PostanovlenieProkuroraDialog(QDialog):
                 title=(
                     f"{cases.intake_clarify_label(self.case, self.mode)} · "
                     f"{self._case_ref()}" if intake_round else
-                    f"Этап {label} (уточнение) · {self._case_ref()}"))
+                    f"{steps.caption_by_case(self.case, kind)} — уточнение "
+                    f"(раунд {label}) · {self._case_ref()}"))
             mode, record = pending_send.enqueue(self._documents_root(), record)
         except Exception as exc:
             diag.exception("ui.gov.clarify.pending")
@@ -3116,7 +3145,9 @@ class PostanovlenieProkuroraDialog(QDialog):
         if waiting is None:
             waiting = self._clarify_waiting_for(kind)
         enough = bool(data.get("closed"))
-        cap = len(rounds) >= ogp_stages.CLARIFY_MAX
+        # v88 (решение `no_round_limit`): потолка раундов нет, поэтому
+        # «Повторить отправку» не блокируется числом пройденных раундов.
+        cap = False
         known = ""
         if hasattr(self, "clarify_known"):
             known = self.clarify_known.toPlainText().strip()
@@ -3197,10 +3228,11 @@ class PostanovlenieProkuroraDialog(QDialog):
             else:
                 self.clarify_head.setText(
                     f"{where} · раунд {round_label} "
-                    f"(пройдено {len(rounds)} из {ogp_stages.CLARIFY_MAX})")
+                    f"({ogp_stages.clarify_limit_text(len(rounds))})")
         if hasattr(self, "clarify_round_caption"):
             self.clarify_round_caption.setText(
-                f"Этап {round_label}" if kind else "")
+                (f"{steps.caption_by_case(self.case, kind)} — раунд "
+                 f"{round_label}") if kind else "")
         self._build_question_rows(
             questions, row,
             self._clarify_empty_note(kind, data, rounds, waiting))
@@ -3641,9 +3673,8 @@ class PostanovlenieProkuroraDialog(QDialog):
         case = self.case
         adaptive = ogp_stages.adaptive_enabled(case)
         target = ogp_stages.clarify_target(case)
-        if hasattr(self, "clarify_btn"):
-            self.clarify_btn.setVisible(adaptive)
-            self.clarify_btn.setEnabled(bool(target))
+        # v88 (`clarify_on_step_press`): кнопки «Уточнение…» больше нет —
+        # раунд открывает первое нажатие на кнопку шага.
         if hasattr(self, "clarify_skip_btn"):
             self.clarify_skip_btn.setVisible(bool(adaptive and target))
             self.clarify_skip_btn.setEnabled(bool(target))
@@ -3718,11 +3749,10 @@ class PostanovlenieProkuroraDialog(QDialog):
         # v87.1: и метка раунда, и номер этапа — в нумерации окна.
         layer = ogp_stages.shown_clarify_label(
             case, ogp_stages.clarify_label(case, target))
-        parts = [f"Слой уточнения {layer} по этапу "
-                 f"{ogp_stages.shown_kind(case, target)}: "
-                 f"раундов пройдено {rounds} из "
-                 f"{ogp_stages.CLARIFY_MAX}. Уточнение не обязательно — "
-                 "«Пропустить уточнение» продолжает порядок цепочки."]
+        parts = [f"Раунд уточнения {layer} перед «{ogp_stages.steps.row_label(case, target)}»: "
+                 f"{ogp_stages.clarify_limit_text(rounds)}. Уточнение не "
+                 "обязательно — «Пропустить уточнение» продолжает порядок "
+                 "цепочки."]
         reason = ogp_stages.adaptive_reason(case)
         if reason:
             parts.append("Повод пересобрать остаток цепочки: " + reason + ".")
@@ -3777,7 +3807,7 @@ class PostanovlenieProkuroraDialog(QDialog):
         layout.addLayout(head)
 
         self.facts_node = StableComboBox(on_close=self._on_combo_popup_closed)
-        self.facts_node.setToolTip("Этап или подэтап, чьи обстоятельства смотреть")
+        self.facts_node.setToolTip("Шаг цепочки, чьи обстоятельства смотреть")
         self.facts_node.currentIndexChanged.connect(lambda _i: self._on_facts_node())
         layout.addWidget(self.facts_node)
 
@@ -3951,26 +3981,23 @@ class PostanovlenieProkuroraDialog(QDialog):
         self._on_facts_node()
 
     def _facts_node_rows(self) -> list:
-        """Пункты списка узлов окна «Обстоятельства»: [(подпись, данные)]."""
+        """Пункты списка шагов окна «Обстоятельства»: [(подпись, данные)].
+
+        v88 (решение `flat_chain`): список — та же плоская цепочка шагов, что
+        и на вкладке цепочки. В постановлении прокурора узел «1» шага не имеет
+        (это описание ситуации, решение `ai_names_first_step_decree`), а шаг
+        завершения обращения есть только в рассмотрении обращения.
+        """
         case = self.case
-        # v83 (`decree_wording`): пункт списка — в языке режима. В
-        # постановлении прокурора нет «решения по обращению» (узел «1» хранит
-        # проверку ситуации и раунд полноты v81) и нет «итога по обращению», а
-        # подэтапы цепочки по существу нумеруются от единицы («Этап 1.1»).
-        decree = modes.is_decree(self.mode)
-        rows = [("Проверка ситуации" if decree
-                 else "Этап 1 — решение по обращению", "1")]
-        for chain in case.work_chains or []:
-            letter = str(chain.get("letter", ""))
-            if letter != str(case.work_letter):
-                continue
-            for index, step in enumerate(chain.get("steps") or [], start=1):
-                shown = modes.node_display(self.mode, f"2.{index}")
-                rows.append((f"Этап {shown} — {step.get('title', '')}",
-                             f"2.{index}"))
-        state = ogp_stages.stage1_from_outcome(case.outcome)
-        if not decree and state and not ogp_stages.stage1_closes(state):
-            rows.append(("Этап 3 — итог по обращению", "3"))
+        rows: list = []
+        for row in ogp_stages.chain_rows(case):
+            rows.append((str(row.get("row") or row.get("caption") or ""),
+                         str(row.get("kind") or "")))
+        if not rows:
+            decree = modes.is_decree(self.mode)
+            rows = [(steps.SITUATION_WORD if decree
+                     else f"{steps.caption_of(1)} — "
+                     f"{steps.step_title(case, '1')}", "1")]
         return rows
 
     def _refill_combo(self, combo, rows: list, what: str, prefer=None) -> bool:

@@ -335,16 +335,20 @@ class RequestTests(unittest.TestCase):
 
     def test_node_request_names_variant_and_number(self):
         text = cases.node_request(self.case, "2.2")
-        self.assertIn("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 2.2)", text)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): шапка
+        # заявки несёт сквозной номер шага («ШАГ 3» для узла «2.2» цепочки из
+        # двух шагов), а «ЗАЧЕМ» относится к шагу.
+        self.assertIn("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (ШАГ 3)", text)
         self.assertIn("ВАРИАНТ ЦЕПОЧКИ: A", text)
         self.assertIn("НОМЕР ПОСТАНОВЛЕНИЯ: 0001-3", text)
-        self.assertIn("ЗАЧЕМ ЭТОТ ПОДЭТАП", text)
+        self.assertIn("ЗАЧЕМ ЭТОТ ШАГ", text)
 
     def test_document_request_names_the_substage(self):
         text = cases.node_document_request(self.case, "2.1")
         self.assertIn("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИУЮ".replace("УЮ", "Ю"),
                       text)
-        self.assertIn("(этап 2.1) — ДОКУМЕНТ", text)
+        # Пин переписан в v88 (`flat_chain`): узел «2.1» — «Шаг 2».
+        self.assertIn("(ШАГ 2) — ДОКУМЕНТ", text)
         self.assertIn("НОМЕР ПОСТАНОВЛЕНИЯ: 0001-2", text)
         self.assertIn("ВАРИАНТ ЦЕПОЧКИ: A", text)
         self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ", text)
@@ -362,13 +366,14 @@ class RequestTests(unittest.TestCase):
     def test_stage_one_document_request(self):
         """Критерий 5: постановление этапа 1 запрашивается и при отказе."""
         accepted = cases.node_document_request(self.case, "1")
-        self.assertIn("(этап 1)", accepted)
+        # Пин переписан в v88 (`flat_chain`): первый шаг — «Шаг 1».
+        self.assertIn("(ШАГ 1)", accepted)
         self.assertIn("0001-1", accepted)
         refused = _accepted(PLAN_TWO)
         refused.set_outcome(ogp_chain.OUTCOME_REFUSE)
         refused.intake_basis = "п. 2 ч. 1 ст. 16 Регламента (обращение анонимно)"
         text = cases.node_document_request(refused, "1")
-        self.assertIn("(этап 1)", text)
+        self.assertIn("(ШАГ 1)", text)   # пин переписан в v88 (`flat_chain`)
         self.assertIn("анонимно", text)
         self.assertIn("Санкцию не назначай", text)
         self.assertEqual(cases.primary_stage_kind(refused), cases.STAGE_INTAKE)
@@ -392,9 +397,9 @@ class RequestTests(unittest.TestCase):
         for kind in ("1", "2.1", "2.2", "3"):
             request = cases.node_document_request(self.case, kind)
             self.assertTrue(pdoc.is_own_request(request, request),
-                            f"этап {kind}: заявка не распознана (эхо)")
+                            f"узел {kind}: заявка не распознана (эхо)")
             self.assertTrue(pdoc.is_own_request(request, ""),
-                            f"этап {kind}: заявка не распознана (без второго)")
+                            f"узел {kind}: заявка не распознана (без второго)")
         node_request = cases.node_request(self.case, "2.2")
         self.assertTrue(pdoc.is_own_request(node_request, node_request))
         self.assertTrue(pdoc.is_own_request(node_request, ""))

@@ -169,13 +169,17 @@ class DossierStage4CaptionTests(unittest.TestCase):
                             ogp_stages.CLOSE_CAPTION)
 
     def test_caption_after_stage3_is_dossier(self):
+        # Пин переписан в v88 (решения `flat_chain`, `ai_decides_final_step`):
+        # «Дело» — последний шаг цепочки, и его подпись несёт номер.
         case = _stage3_case()
         self.assertEqual(case.next_work_step(), 0)
         self.assertTrue(ogp_stages.stage3_done(case))
         self.assertFalse(ogp_stages.dossier_printed(case))
         self.assertTrue(ogp_stages.dossier_step(case))
+        self.assertEqual(ogp_stages.DOSSIER_CAPTION, "Дело")
         self.assertEqual(ogp_stages.node_caption(case),
-                         ogp_stages.DOSSIER_CAPTION)
+                         ogp_stages.dossier_caption(case))
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 8 — Дело")
 
     def test_caption_after_dossier_is_close(self):
         case = _printed(_stage3_case())
@@ -188,16 +192,18 @@ class DossierStage4CaptionTests(unittest.TestCase):
         case = _stage3_case()
         case.set_dossier(png="C:/x/Дело-1.png")
         self.assertFalse(ogp_stages.dossier_printed(case))
+        # Пин переписан в v88 (`flat_chain`): подпись — «Шаг 8 — Дело».
         self.assertEqual(ogp_stages.node_caption(case),
-                         ogp_stages.DOSSIER_CAPTION)
+                         ogp_stages.dossier_caption(case))
 
     def test_caption_before_stage3_is_untouched(self):
+        # Пин переписан в v88 (`flat_chain`): шаги цепочки — «Шаг 2», «Шаг 3»…
         case = _case(adaptive=True)
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.1")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 2")
         _done_step(case, 1, title="Об истребовании видеофиксации")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
         self.assertNotEqual(ogp_stages.node_caption(case),
-                            ogp_stages.DOSSIER_CAPTION)
+                            ogp_stages.dossier_caption(case))
 
     def test_auto_document_alone_is_enough_for_stage4(self):
         case = _case(adaptive=True)
@@ -206,8 +212,9 @@ class DossierStage4CaptionTests(unittest.TestCase):
                        title=str(step.get("title", "")))
         case.set_work_node("3", auto_document="done")
         self.assertTrue(ogp_stages.stage3_done(case))
+        # Пин переписан в v88 (`flat_chain`): подпись — «Шаг 8 — Дело».
         self.assertEqual(ogp_stages.node_caption(case),
-                         ogp_stages.DOSSIER_CAPTION)
+                         ogp_stages.dossier_caption(case))
 
     def test_case_without_dossier_method_is_not_printed(self):
         # У дел прежних выпусков и тестовых заглушек `dossier_printed` может не
@@ -233,20 +240,22 @@ class DossierStage4BadgeTests(unittest.TestCase):
     """Заголовок цепочки показывает четвёртый этап (решение `badge_only`)."""
 
     def test_badge_shows_stage4(self):
+        # Пин переписан в v88 (решения `flat_chain`, `ai_decides_final_step`):
+        # «Дело» — не «этап 4», а ПОСЛЕДНИЙ шаг цепочки.
         case = _stage3_case()
         self.assertEqual(ogp_stages.overall_badge(case),
-                         "этап 4: итоговое дело")
+                         "последний шаг: итоговое дело")
 
     def test_badge_shows_finished_stage4(self):
         case = _printed(_stage3_case())
         self.assertEqual(ogp_stages.overall_badge(case),
-                         "этап 4: итоговое дело собрано")
+                         "последний шаг: итоговое дело собрано")
 
     def test_badge_before_stage3_is_untouched(self):
         case = _case(adaptive=True)
         _done_step(case, 1, title="Об истребовании видеофиксации")
-        self.assertTrue(ogp_stages.overall_badge(case).startswith("этап 2"))
-        self.assertNotIn("этап 4", ogp_stages.overall_badge(case))
+        self.assertTrue(ogp_stages.overall_badge(case).startswith("Шаг 3 из 7"))
+        self.assertNotIn("последний шаг", ogp_stages.overall_badge(case))
 
 
 # --------------------------------------------------------------------------- #
@@ -257,17 +266,21 @@ class CloseBlockedTests(unittest.TestCase):
     """«Пока дело не сформировано не закрывать обращение» (решение `warn_block`)."""
 
     def test_blocked_while_dossier_is_not_printed(self):
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`).
         case = _stage3_case()
         self.assertEqual(ogp_stages.close_blocked(case),
-                         "итоговое дело не собрано (четвёртый этап «Дело»)")
+                         "итоговое дело не собрано (последний шаг «Дело»)")
 
     def test_allowed_after_dossier_is_printed(self):
         self.assertEqual(ogp_stages.close_blocked(_printed(_stage3_case())), "")
 
     def test_blocked_before_stage3(self):
+        # Пин переписан в v88 (`flat_chain`): вместо «этап 3 не пройден»
+        # причина называет предпоследний шаг цепочки.
         case = _case(adaptive=True)
         _done_step(case, 1, title="Об истребовании видеофиксации")
-        self.assertIn("этап 3 не пройден", ogp_stages.close_blocked(case))
+        self.assertIn("предпоследний шаг (завершение обращения) не пройден",
+                      ogp_stages.close_blocked(case))
 
     def test_refusal_allows_closing(self):
         # Решение `always_except_refuse`: при отказе этапов 2 и 3 не бывает,
@@ -290,8 +303,9 @@ class Stage1CloseButtonTests(unittest.TestCase):
     """Отказ и переадресация закрываются главной кнопкой (`button_after_stage1`)."""
 
     def test_caption_is_stage1_until_the_document_is_printed(self):
+        # Пин переписан в v88 (`flat_chain`): решение по обращению — «Шаг 1».
         case = _stage1_closed_case()
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 1")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 1")
 
     def test_caption_is_close_after_the_document(self):
         case = _stage1_closed_case()
@@ -352,8 +366,10 @@ class MainButtonOrderTests(unittest.TestCase):
     """Уточнение этапа 3 → «Дело» → «Закрыть обращение» (решение `clarify_first`)."""
 
     def test_dossier_branch_is_guarded_by_clarify(self):
+        # Пин переписан в v88 (`flat_chain`): подпись последнего шага несёт
+        # номер («Шаг 8 — Дело»), поэтому ветка сверяется с признаком шага.
         body = _method(_src(UI), "_run_main_action")
-        dossier_at = body.index("ogp_stages.DOSSIER_CAPTION")
+        dossier_at = body.index("ogp_stages.dossier_step(self.case)")
         self.assertIn("self._dossier_build_requested()", body)
         # Ветка «Дела» срабатывает, только если слоя уточнения сейчас нет.
         guard = body[body.rindex("if (not ogp_stages.clarify_target(self.case)",
@@ -361,10 +377,16 @@ class MainButtonOrderTests(unittest.TestCase):
         self.assertIn("not ogp_stages.clarify_target(self.case)", guard)
 
     def test_clarify_of_stage3_is_still_the_main_step(self):
-        case = _stage3_case()
+        # Пин переписан в v88 (`clarify_on_step_press`, `flat_chain`): раунд
+        # идёт ДО постановления шага, поэтому дело берётся с пройденной
+        # цепочкой и НЕ вынесенным предпоследним шагом (узел «3»).
+        case = _case(adaptive=True)
+        for step in list(case.current_plan()):
+            _done_step(case, int(step.get("n") or 0),
+                       title=str(step.get("title", "")))
         self.assertEqual(ogp_stages.clarify_target(case), "3")
         self.assertEqual(ogp_stages.clarify_caption(case),
-                         "Этап 3-2 (уточнение)")
+                         "Шаг 7 — уточнение (раунд 7-2)")
         # Подпись кнопки берёт слой уточнения раньше подписи узла.
         body = _method(_src(UI), "_refresh_main_action")
         self.assertIn("ogp_stages.clarify_caption(self.case) if clarify", body)
@@ -372,10 +394,12 @@ class MainButtonOrderTests(unittest.TestCase):
                         body.index("node_caption"))
 
     def test_caption_and_enabled_for_stage4(self):
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`): шаг
+        # «Дело» определяется признаком, а подсказка зовёт его последним шагом.
         body = _method(_src(UI), "_refresh_main_action")
-        self.assertIn("caption == ogp_stages.DOSSIER_CAPTION", body)
+        self.assertIn("ogp_stages.dossier_step(self.case)", body)
         self.assertIn("bool(clarify) or closing or dossier_step", body)
-        self.assertIn("Этап 4 — итоговое дело", body)
+        self.assertIn("Последний шаг — итоговое «Дело»", body)
 
     def test_dossier_button_in_the_documents_window_is_kept(self):
         # Решение `badge_only`: обе кнопки остаются, действие одно.
@@ -458,13 +482,17 @@ class ClarifyStatusTests(unittest.TestCase):
         plan = body.index("elif applied:")
         branch = body[enough:plan]
         # Оба факта — в одной ветке: и «сведений достаточно», и пересборка.
-        self.assertIn("завершено. Остаток цепочки этапа 2 пересобран по новым ",
+        # Пин переписан в v88 (`flat_chain` — порядок называется «цепочка
+        # шагов», `auto_form` — ветка сама отправляет заявку постановления).
+        self.assertIn("Остаток цепочки шагов пересобран по новым сведениям",
                       branch)
-        self.assertIn("сведений достаточно — уточнение по этапу", branch)
-        self.assertIn("{node_kind} не требуется", branch)
+        self.assertIn("сведений достаточно — уточнение по «{step_word}»",
+                      branch)
+        self.assertIn("завершено. {note}", branch)
         self.assertIn("if applied:", branch)
+        self.assertIn("_auto_document_request(", branch)
         # Вне ветки «достаточно» прежняя подпись пересборки осталась.
-        self.assertIn("ИИ пересобрал остаток цепочки этапа 2 по новым ",
+        self.assertIn("ИИ пересобрал остаток цепочки шагов по новым ",
                       body[plan:])
 
     def test_event_carries_the_plan_count(self):

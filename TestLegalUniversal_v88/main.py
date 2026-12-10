@@ -102,6 +102,7 @@ import upload_gate as ugate
 #: v80: перечень организаций-разделов окна «Документы» (данные без Qt).
 import documents_menu as dmenu
 import gov_modes as gmodes   # v80: режимы окна прокурора
+import gov_steps as gsteps   # v88: плоская нумерация «Шаг N»
 
 import json
 import os
@@ -8996,9 +8997,13 @@ class MainWindow(QMainWindow):
         """
         try:
             kind = str(kind or "").strip()
-            #: v82 (`decree_titles`): этап в нумерации режима — у постановления
-            #: прокурора «2.1» показывается как «1.1».
-            shown_kind = gmodes.node_display(getattr(self, "_gov_mode", ""), kind)
+            #: v82 (`decree_titles`), v88 (`flat_chain`): номер в нумерации
+            #: окна — «Шаг 2» (у постановления прокурора «2.1» — это «Шаг 1»).
+            shown_kind = (gsteps.caption_by_case(case, kind)
+                          or gsteps.caption(getattr(self, "_gov_mode", ""), kind,
+                                            len(case.current_plan() or []))
+                          or gmodes.node_display(getattr(self, "_gov_mode", ""),
+                                                 kind))
             # v68: служебные заявки (калибровка порядка, адаптация цепочки)
             # постановления не касаются — автозапрос по ним не нужен.
             if case is None or not kind or kind in ("__reorder__", "__adapt__"):
@@ -9322,8 +9327,11 @@ class MainWindow(QMainWindow):
             diag.exception("gov.clarify.save")
         # v84 (находка 1): метка раунда в имени файла — в нумерации режима
         # («Уточнение 1.1-2 (ИИ-ответ).txt» у постановления прокурора).
-        name = pcases.clarify_request_name(node_kind, rounds_before,
-                                           self._gov_mode)
+        # v88 (`flat_chain`): метка раунда — в плоской нумерации окна, поэтому
+        # размер цепочки обязателен.
+        name = pcases.clarify_request_name(
+            node_kind, rounds_before, self._gov_mode,
+            gsteps.plan_size(case))
         folder = self._gov_raw_answer_folder(self._documents_root(), node_kind)
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -9357,9 +9365,10 @@ class MainWindow(QMainWindow):
                            closed_note=(str(row.get("reopened_from") or "")
                                         or was_closed_note)[:120])
             self._set_status(
-                # v87.1: метка раунда в статусе — в нумерации окна.
-                f"Уточнение {gmodes.shown_round_label(row.get('label'), case.mode) or node_kind}: вопросов от ИИ — "
-                f"{questions}. Ответьте на них в окне «Уточнение»."
+                # v87.1, v88 (`flat_chain`): метка раунда в статусе — в
+                # нумерации окна, а окно показывает плоскую цепочку шагов.
+                f"Уточнение {gsteps.shown_round_label(row.get('label'), case.mode, len(case.current_plan() or [])) or node_kind}: "
+                f"вопросов от ИИ — {questions}. Ответьте на них в окне «Уточнение»."
                 + (" Прежнее «Достаточно» снято: пришёл новый раунд."
                    if (row.get("reopened_from") or was_closed_note) else ""),
                 THEME["accent"])
@@ -9376,16 +9385,35 @@ class MainWindow(QMainWindow):
             diag.event("gov.clarify.enough", node=node_kind,
                        chars=len(saved_text), rounds=rounds_before,
                        plan=applied)
+            # v88 (решение пользователя `auto_form`): сведения достаточны —
+            # клиент САМ отправляет заявку постановления этого шага, печатает
+            # .png и «ИИ-документ.txt», а в цепочке появляется следующий шаг.
+            # Прокурору не нужно нажимать кнопку второй раз.
+            step_word = gsteps.caption_by_case(case, node_kind) or node_kind
+            formed = False
+            try:
+                formed = self._auto_document_request(
+                    case, node_kind, allow_without_answer=True)
+            except Exception:
+                diag.exception("gov.auto_form.document")
             if applied:
+                note = ("Остаток цепочки шагов пересобран по новым сведениям"
+                        if not formed else
+                        "остаток цепочки пересобран, заявка постановления "
+                        f"{gsteps.caption_genitive_of(gsteps.number_by_case(case, node_kind)) or step_word} ушла")
                 self._set_status(
-                    f"ИИ: сведений достаточно — уточнение по этапу {node_kind} "
-                    "завершено. Остаток цепочки этапа 2 пересобран по новым "
-                    "сведениям", "#34d399")
+                    f"ИИ: сведений достаточно — уточнение по «{step_word}» "
+                    f"завершено. {note}", "#34d399")
+            elif formed:
+                self._set_status(
+                    f"ИИ: сведений достаточно — заявка постановления "
+                    f"«{step_word}» отправлена автоматически", "#34d399")
             else:
-                self._set_status(f"ИИ: сведений достаточно — уточнение по этапу "
-                                 f"{node_kind} не требуется", "#34d399")
+                self._set_status(f"ИИ: сведений достаточно — уточнение по "
+                                 f"«{step_word}» не требуется", "#34d399")
         elif applied:
-            self._set_status("ИИ пересобрал остаток цепочки этапа 2 по новым "
+            # v88 (`flat_chain`): одна цепочка шагов на оба режима.
+            self._set_status("ИИ пересобрал остаток цепочки шагов по новым "
                              "сведениям", "#34d399")
         elif unparsed:
             # v69: заголовок блока есть, а вопросы не разобрались. В v68 статус
@@ -9505,10 +9533,11 @@ class MainWindow(QMainWindow):
         diag.event("gov.adaptive.applied", added=applied, steps=steps,
                    letter=str(getattr(case, "work_letter", "")))
         if applied:
-            self._set_status(f"Цепочка этапа 2 пересобрана: новых шагов — "
+            # v88 (`flat_chain`): статус говорит о цепочке шагов.
+            self._set_status(f"Цепочка шагов пересобрана: новых шагов — "
                              f"{applied}", "#34d399")
         else:
-            self._set_status("ИИ не вернул новый порядок — цепочка этапа 2 не "
+            self._set_status("ИИ не вернул новый порядок — цепочка шагов не "
                              "изменилась", "#f59e0b")
         dialog = getattr(self, "_gov_dialog", None)
         if dialog is not None:

@@ -189,9 +189,12 @@ class CaseChainTests(unittest.TestCase):
         self._accept_with_plan()
         self.case.mark_work_step(1, doc_number="1088")
         request = cases.node_document_request(self.case, "2.2")
-        self.assertIn("подэтапу 2.2 из 6", request)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): задача
+        # называет сквозной номер шага, а «УЖЕ ВЫНЕСЕНО» — шаги плоской
+        # цепочки («Шаг 2) …»).
+        self.assertIn("шаг 3 цепочки из 6 шагов", request)
         self.assertIn("О внесении изменений в постановление", request)
-        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ", request)
+        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: Шаг 2)", request)
 
 
 class FileNameTests(unittest.TestCase):

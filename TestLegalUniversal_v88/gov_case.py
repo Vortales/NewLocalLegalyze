@@ -30,7 +30,8 @@ from datetime import datetime
 from pathlib import Path
 
 import doc_layout as dl
-import gov_modes as modes   # v80: обращение / постановление прокурора
+import gov_modes as modes
+import gov_steps as steps   # v80: обращение / постановление прокурора
 import law_refs             # v74: заявка ссылается на файл базы, который
                             # уходит ИИ; реквизиты норм называет ИИ
 import ogp_chain
@@ -1248,9 +1249,9 @@ class GovCase:
                 data["enough_ai"] = False
                 data.pop("unparsed", None)
                 data.pop("unparsed_text", None)
-        # Потолок раундов (решение `cap5`) держит и `clarify_ready`, здесь —
-        # страховка на случай ручного вызова.
-        data["rounds"] = rows[:ogp_stages.CLARIFY_MAX]
+        # v88 (решение `no_round_limit`): потолок раундов снят — прежний срез
+        # `rows[:CLARIFY_MAX]` обрезал бы историю ответов прокурора.
+        data["rounds"] = rows
         data["text"] = text[:CLARIFY_ANSWER_CHARS]
         data["when"] = now
         self.set_work_node(kind, clarify=data)
@@ -1504,12 +1505,23 @@ class GovCase:
     def prosecutor_answer_lines(self) -> list:
         """Служебные строки ответов прокурора — по одной на ответ, без дублей.
 
-        Формат (решение `marked_service_lines`):
-        «Ответ прокурора (уточнение 1.1, вопрос 2): …».
+        Формат (решение `marked_service_lines`, v88 пункт 5 блока промта):
+        «Ответ прокурора (уточнение шага 2, раунд 2-2, вопрос 2): …».
+
+        v88 (решение `flat_chain`): номер — сквозной номер шага, а метка раунда
+        — в нумерации окна; служебный узел («2.1») в строку не попадает.
         """
         lines: list = []
         for row in self.prosecutor_answer_rows():
-            where = f"уточнение {row.get('label') or row.get('node')}"
+            node = str(row.get("node") or "")
+            label = str(row.get("label") or "")
+            index = steps.number_by_case(self, node)
+            shown = steps.shown_round_label(label, self.case_mode(),
+                                            steps.case_plan_size(self)) or label
+            where = (f"уточнение шага {index}" if index else
+                     (f"уточнение {node}" if node else "уточнение"))
+            if shown:
+                where += f", раунд {shown}"
             number = int(row.get("n") or 0)
             mark = f"{where}, вопрос {number}" if number else where
             line = f"{self.ANSWER_LINE_PREFIX} ({mark}): {row.get('text')}"
@@ -3159,6 +3171,138 @@ def _natural_key(value) -> tuple:
                  for part in parts if part != "")
 
 
+#: v88 (решение `links_per_page_after_step`): строка адреса страницы в данных
+#: дела — та же форма, что и в раунде «Дело-Уточнение» выпуска v87:
+#: «Название постановления — 1 страница: https://…».
+STEP_LINK_RE = re.compile(r"^(?P<label>.+?\s—\s\d+\sстраница)\s*[:=]?\s*(?P<link>\S*)$")
+
+
+def case_png_root(case: "GovCase"):
+    """Папка дела в корне документов — откуда берутся страницы .png (v88).
+
+    Заявка раунда не знает путь, который выбрал прокурор в окне: папка дела
+    строится от корня документов (`appeal_folder` различает режимы сам), а
+    `png_page_rows` дополнительно фильтрует страницы обёрткой режима и общим
+    номером дела, поэтому чужие постановления в раздел не попадают.
+    """
+    try:
+        return case.appeal_folder(str(getattr(case, "number", "") or ""))
+    except Exception:
+        return None
+
+
+def step_link_rows(root, case: "GovCase", kind) -> list:
+    """Страницы .png ПРЕДЫДУЩЕГО шага и их прямые адреса (v88).
+
+    Решение пользователя `links_per_page_after_step`: прямые ссылки на
+    постановление собираются ПО СТРАНИЦАМ сразу после шага — в раунде, который
+    открывается первым нажатием на следующий шаг. Строки даёт
+    `png_page_rows` (страницы .png этого дела), а адреса берутся из данных дела
+    (`dossier_links`), если прокурор их уже дал: повторно один и тот же адрес не
+    спрашивается.
+
+    Каждая строка: `label` («О возбуждении уголовного дела — 1 страница»),
+    `title`, `number`, `page`, `pages`, `link` (адрес или пустая строка).
+    """
+    previous = ogp_stages.previous_kind(case, kind)
+    if not previous:
+        return []
+    try:
+        rows = png_page_rows(root, case, str(getattr(case, "doc_base", "") or ""))
+    except Exception:
+        return []
+    number = node_doc_number(case, previous)
+    given = step_link_lines(case, previous)
+    out = []
+    for row in rows:
+        if number and str(row.get("number") or "") != str(number):
+            continue
+        label = str(row.get("label") or "")
+        out.append({
+            "label": label,
+            "title": str(row.get("title") or ""),
+            "number": str(row.get("number") or ""),
+            "page": int(row.get("page") or 1),
+            "pages": int(row.get("pages") or 1),
+            "link": str(given.get(label) or ""),
+        })
+    return out
+
+
+def step_link_lines(case: "GovCase", kind) -> dict:
+    """Адреса страниц постановления шага, которые прокурор уже дал: {строка: адрес}.
+
+    Хранение одно на дело (`dossier_links`), поэтому раздел «VI. МАТЕРИАЛЫ
+    ДЕЛА» итогового «Дела» берёт адреса оттуда же и нового вопроса не задаёт
+    (решение `links_per_page_after_step`).
+    """
+    row = getattr(case, "dossier_links", None) or {}
+    out: dict = {}
+    for line in (row.get("lines") or []):
+        text = _clean(line)
+        if not text:
+            continue
+        match = STEP_LINK_RE.match(text)
+        if match and match.group("link"):
+            out[match.group("label").strip()] = match.group("link").strip()
+    return out
+
+
+def step_link_section(case: "GovCase", kind) -> list:
+    """Раздел заявки: ссылки на страницы постановления предыдущего шага (v88)."""
+    previous = ogp_stages.previous_kind(case, kind)
+    if not previous or previous == "1" and _decree(case):
+        return []
+    given = step_link_lines(case, previous)
+    if not given:
+        return []
+    index = steps.number_by_case(case, previous)
+    title = steps.step_title(case, previous)
+    lines = [f"ССЫЛКИ НА ПОСТАНОВЛЕНИЕ {steps.caption_of(index).upper()}"
+             f"{f' — «{title}»' if title else ''} (ПО СТРАНИЦАМ) — "
+             "прокурор дал адреса, они хранятся в деле:"]
+    lines.extend(f"  {label}: {link}" for label, link in sorted(given.items()))
+    lines.append("Эти адреса клиент сам вставит в «VI. МАТЕРИАЛЫ ДЕЛА» "
+                 "итогового «Дела»: повторно спрашивать о них не нужно и свои "
+                 "адреса не подставляй.")
+    return lines
+
+
+def remember_step_links(case: "GovCase", rows) -> dict:
+    """Записать адреса страниц шага в данные дела (v88).
+
+    `rows` — строки окна раунда: [{"label": «… — 1 страница», "link": "https://…"}].
+    Пустые адреса не пишутся, дубли строки не размножаются, а прежние строки
+    других постановлений остаются: раздел «VI. МАТЕРИАЛЫ ДЕЛА» собирается по
+    всем страницам дела.
+    """
+    kept: list = []
+    seen: set = set()
+    for raw in (getattr(case, "dossier_links", None) or {}).get("lines") or []:
+        text = _clean(raw)
+        if text and text not in seen:
+            seen.add(text)
+            kept.append(text)
+    links = [str(item).strip() for item in
+             ((getattr(case, "dossier_links", None) or {}).get("links") or [])
+             if str(item or "").strip()]
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        label = _clean(row.get("label"))
+        link = _clean(row.get("link"))
+        if not label or not link:
+            continue
+        line = f"{label}: {link}"
+        if line in seen:
+            continue
+        seen.add(line)
+        kept.append(line)
+        if link not in links:
+            links.append(link)
+    return case.set_dossier_links(lines=kept, links=links)
+
+
 def png_page_rows(root, case: "GovCase" = None, doc_base: str = "") -> list:
     """Страницы .png постановлений дела ПО ПОРЯДКУ (v87, п.1).
 
@@ -3493,7 +3637,9 @@ def intake_request(case: GovCase, prosecutor: str = "",
     # недосягаемые строки про «полноту описания ситуации» держали в заявке
     # рассмотрения обращения чужой язык и путали чтение кода.
     lines = [
-        "ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)",
+        # v88 (решение `flat_chain`): первый шаг рассмотрения обращения —
+        # решение по обращению, поэтому шапка говорит «Шаг 1».
+        f"ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ ({steps.caption_of(1).upper()})",
         "",
         "Проверь обращение по Регламенту подачи обращений и скажи, "
         "принимается оно к производству Офиса Генерального прокурора или в "
@@ -3674,12 +3820,13 @@ def node_request(case: GovCase, kind, prosecutor: str = "") -> str:
     # поэтому «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1)», а номер этапа —
     # как в окне. Промт 1.52 знает эту строку как синоним обработчика
     # документа надзорного режима.
+    # v88 (решение `flat_chain`): первая строка заявки называет ШАГ, а не этап.
     if modes.is_decree(case.case_mode()):
-        shown = modes.node_display(modes.MODE_DECREE, kind)
-        lines.append(f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап {shown})")
+        lines.append(f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА "
+                     f"({_step_word(case, kind).upper()})")
     else:
-        lines.append("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап "
-                     f"{ogp_stages.step_label(case.work_letter, step) if etap == 2 else 3})")
+        lines.append("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ "
+                     f"({_step_word(case, kind).upper()})")
     lines.extend(_number_lines(case, kind))
     if prosecutor:
         lines.append(f"Прокурор: {prosecutor}")
@@ -3692,11 +3839,15 @@ def node_request(case: GovCase, kind, prosecutor: str = "") -> str:
                 current = item
                 break
         total = len(case.work_plan or [])
-        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу "
-                     f"{_shown(case, f'2.{step}')} из {total} — "
-                     f"«{current.get('title', '')}».")
+        lines.append(f"ЗАДАЧА: вынеси постановление {_step_word(case, f'2.{step}')} "
+                     f"цепочки из {total} шагов — «{current.get('title', '')}».")
+        # v88 (решение `ai_named_steps`): вид деятельности шага называет ИИ —
+        # клиент возвращает его в заявке дословно, как получил в плане.
+        activity = str(current.get("activity", "") or "").strip()
+        if activity:
+            lines.append(f"ВИД ДЕЯТЕЛЬНОСТИ НА ЭТОМ ШАГЕ: {activity}")
         if current.get("why"):
-            lines.append(f"ЗАЧЕМ ЭТОТ ПОДЭТАП: {current.get('why')}")
+            lines.append(f"ЗАЧЕМ ЭТОТ ШАГ: {current.get('why')}")
         lines.append(f"ВАРИАНТ ЦЕПОЧКИ: {case.work_letter} — "
                      f"{case.active_chain().get('title', '')}")
         if user_input:
@@ -3802,16 +3953,26 @@ def _facts_lines(case: GovCase, meta: dict) -> list:
 # прислал клиент, по шапке, поэтому о новых шапках он предупреждён блоком v87
 # (промт 1.52, пункт 1). Шапки v87:
 #
-# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап …) — ДОКУМЕНТ» — рассмотрение
-#   обращения (прежняя);
-# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ» — надзорный
-#   режим: слова «по обращению» нет, а этап в нумерации окна;
-# * «ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ …» / «ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ
-#   ПРОКУРОРА (этап 1.1, раунд 1.1-2) …» — раунд вопросов;
-# * «ЗАЯВКА НА ЭТАП 1-УТОЧНЕНИЕ — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ
-#   ПОСТАНОВЛЕНИЕМ» — раунд о недостающих сведениях (v87, пункт 2);
-# * «ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2», «ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ
-#   ЭТАПА 2» — прежние служебные заявки.
+# v88 (решение пользователя `flat_chain`) перевёл шапки на плоскую нумерацию
+# шагов: слова «этап 2» и «этап 3» как номер шага в заявках больше не
+# печатаются. Шапки v88:
+#
+# * «ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (ШАГ 1)» — рассмотрение обращения;
+# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (ШАГ 2) — ДОКУМЕНТ» — рассмотрение
+#   обращения, документ шага;
+# * «ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (ШАГ 1) — ДОКУМЕНТ» — надзорный режим:
+#   слова «по обращению» нет, первый шаг называет ИИ по описанию ситуации
+#   (решение `ai_names_first_step_decree`);
+# * «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА N — ВОПРОСЫ ПРОКУРОРУ (раунд N-2)» — раунд
+#   вопросов между шагами: в нём и результат предыдущего шага, и сведения для
+#   этого шага и дальнейших (решения `in_next_step_round` и
+#   `one_round_before_and_after`, пункт 4 блока v88 промта 1.53);
+# * «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 1 — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ
+#   ПОСТАНОВЛЕНИЕМ» (в надзорном режиме — «… УТОЧНЕНИЕ ОПИСАНИЯ СИТУАЦИИ …») —
+#   раунд о недостающих сведениях (v87 пункт 2, v88 `flat_chain`);
+# * «ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ШАГОВ (адаптивный вариант)», «ЗАЯВКА НА
+#   КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ» — служебные заявки одной цепочки (решение
+#   `keep_chain_variants`: варианты с буквами остаются).
 
 
 def _decree(case) -> bool:
@@ -3820,19 +3981,46 @@ def _decree(case) -> bool:
 
 
 def _shown(case, kind) -> str:
-    """Номер узла в нумерации окна: «2.1» → «1.1» в постановлении прокурора."""
+    """Шаг в нумерации окна: «2.1» → «Шаг 2» (v88, решение `flat_chain`).
+
+    Служебный узел дела остаётся «2.N» — меняется только печать. Узел без шага
+    (описание ситуации постановления прокурора, решение
+    `ai_names_first_step_decree`) печатается словом, а не номером.
+    """
+    caption = steps.caption_by_case(case, kind)
+    if caption:
+        return caption
+    if _decree(case) and str(kind or "").strip() in ("1", "2"):
+        return steps.SITUATION_WORD
     return ogp_stages.shown_kind(case, kind)
 
 
+def _step_word(case, kind) -> str:
+    """Шаг строчными для текста заявки: «шаг 2», «описание ситуации»."""
+    text = _shown(case, kind)
+    if text.startswith(steps.STEP_WORD):
+        return text.replace(steps.STEP_WORD, "шаг", 1)
+    return text.lower()
+
+
 def _chain_of(case) -> str:
-    """Родительный падеж: «этапа 2» / «цепочки постановлений по существу»."""
-    return ("цепочки постановлений по существу" if _decree(case)
-            else "этапа 2")
+    """Родительный падеж: «цепочки шагов» (v88, решение `flat_chain`).
+
+    Одной цепочкой идут оба режима: в постановлении прокурора она начинается с
+    шага, который ИИ назвал по описанию ситуации, а в рассмотрении обращения —
+    после шага 1 (решение по обращению).
+    """
+    return "цепочки шагов"
 
 
 def _final_word(case) -> str:
-    """Чем заканчивается работа по делу: «итог этапа 3» / «итоговое дело»."""
-    return "итоговое дело" if _decree(case) else "итог этапа 3"
+    """Чем заканчивается работа по делу: «итоговое дело» (v88).
+
+    Последний шаг цепочки в обоих режимах — формирование «Дела», а в
+    рассмотрении обращения перед ним идёт предпоследний шаг — завершение
+    обращения (решения `flat_chain` и `ai_decides_final_step`).
+    """
+    return "итоговое дело"
 
 
 def _check_word(case) -> str:
@@ -3841,26 +4029,33 @@ def _check_word(case) -> str:
 
 
 def _chains_of(case) -> str:
-    """«цепочки этапа 2» / «цепочки постановлений» (список служебных блоков)."""
-    return "цепочки постановлений" if _decree(case) else "цепочки этапа 2"
+    """«цепочки шагов» — список служебных блоков заявки (v88)."""
+    return "цепочки шагов"
 
 
 def _variants_of(case) -> str:
-    """«цепочек-вариантов этапа 2» / «цепочек-вариантов постановлений»."""
-    return ("цепочек-вариантов постановлений" if _decree(case)
-            else "цепочек-вариантов этапа 2")
+    """«цепочек-вариантов шагов» (v88, решение `keep_chain_variants`).
+
+    Варианты цепочки с буквами остаются: прокурор выбирает вариант, а шаги
+    внутри него нумеруются сквозной нумерацией окна.
+    """
+    return "цепочек-вариантов шагов"
 
 
 def _plan_header(case) -> str:
-    """Заголовок раздела текущего порядка в заявке адаптации."""
-    return ("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ"
-            if _decree(case) else "ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2")
+    """Заголовок раздела текущего порядка шагов в заявке (v88)."""
+    return "ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ШАГОВ"
 
 
-def _plan_rows(case, steps, done: bool) -> str:
-    """«УЖЕ ВЫНЕСЕНО ПО ДЕЛУ» / «ОСТАЛОСЬ ПО ПЛАНУ» в нумерации окна."""
+def _plan_rows(case, plan_steps, done: bool) -> str:
+    """«УЖЕ ВЫНЕСЕНО ПО ДЕЛУ» / «ОСТАЛОСЬ ПО ПЛАНУ» в нумерации окна (v88).
+
+    Аргумент переименован с `steps` на `plan_steps`: `steps` в этом модуле —
+    модуль плоской нумерации `gov_steps`, и затенение имени путало чтение.
+    """
     rows = [f"{_shown(case, '2.' + str(int(step.get('n') or 0)))}) "
-            f"{step.get('title', '')}" for step in (steps or [])
+            f"{steps.clean_title(case.case_mode(), step.get('title', ''))}"
+            for step in (plan_steps or [])
             if bool(step.get("done")) is bool(done)]
     return "; ".join(rows)
 
@@ -3893,16 +4088,14 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
     user_input = str(node.get("input", "") or "").strip()
     stage_kind = _normalize_stage_kind("measure" if etap == 2 else
                                        ("intake" if etap == 1 else "close"))
-    label = {1: "1", 2: f"2.{step}", 3: "3"}[etap]
-    # v87 (`request_first_line_decree`): см. комментарий в `node_request`.
+    # v88 (решение `flat_chain`): номер шага в шапке заявки — сквозной.
     decree = modes.is_decree(case.case_mode())
-    if decree:
-        label = modes.node_display(modes.MODE_DECREE, kind)
+    label = _step_word(case, kind).upper()
     step_kind = ""          # v74: по нему берётся смысловой якорь нормы
     lines: list = [
-        (f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап {label}) — ДОКУМЕНТ"
+        (f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА ({label}) — ДОКУМЕНТ"
          if decree else
-         f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап {label}) — ДОКУМЕНТ"),
+         f"ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ ({label}) — ДОКУМЕНТ"),
     ]
     lines.extend(_number_lines(case, kind))
     if prosecutor:
@@ -3940,11 +4133,15 @@ def node_document_request(case: GovCase, kind, prosecutor: str = "") -> str:
                 current = item
                 break
         total = len(case.work_plan or [])
-        lines.append(f"ЗАДАЧА: вынеси постановление по подэтапу "
-                     f"{_shown(case, f'2.{step}')} из {total} — "
-                     f"«{current.get('title', '')}».")
+        lines.append(f"ЗАДАЧА: вынеси постановление {_step_word(case, f'2.{step}')} "
+                     f"цепочки из {total} шагов — «{current.get('title', '')}».")
+        # v88 (решение `ai_named_steps`): вид деятельности шага называет ИИ —
+        # клиент возвращает его в заявке дословно, как получил в плане.
+        activity = str(current.get("activity", "") or "").strip()
+        if activity:
+            lines.append(f"ВИД ДЕЯТЕЛЬНОСТИ НА ЭТОМ ШАГЕ: {activity}")
         if current.get("why"):
-            lines.append(f"ЗАЧЕМ ЭТОТ ПОДЭТАП: {current.get('why')}")
+            lines.append(f"ЗАЧЕМ ЭТОТ ШАГ: {current.get('why')}")
         # v72 (решения пользователя `chain_kind` + `full_list`): шаг цепочки
         # «запрос ордера» получает справочник ВСЕХ девяти видов статьи 6 Закона
         # «О системе ордеров» — вид ордера ИИ выбирает только из него, а
@@ -4046,13 +4243,14 @@ def doc_placeholder() -> str:
 def reorder_request(case: GovCase, prosecutor: str = "") -> str:
     """Заявка «согласовать новый порядок» цепочки этапа 2 (v62).
 
-    Пользователь: «если я вношу ручные изменения в „Этап 2…", то ИИ
-    калибрует дальнейший порядок и адаптирует его». Выполненные подэтапы не
-    трогаются — ИИ пересобирает только оставшиеся и подстраивает этап 3.
+    Пользователь: «если я вношу ручные изменения в порядок шагов, то ИИ
+    калибрует дальнейший порядок и адаптирует его». Выполненные шаги не
+    трогаются — ИИ пересобирает только оставшиеся и подстраивает последний шаг
+    (в рассмотрении обращения — предпоследний, завершение обращения).
     """
-    # v87.1: то же правило, что у шапки заявки адаптации.
-    lines = [("ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1)"
-              if _decree(case) else "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2")]
+    # v88 (решения `flat_chain` и `keep_chain_variants`): шапка одна на оба
+    # режима — калибруется остаток одной цепочки шагов.
+    lines = ["ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ"]
     if prosecutor:
         lines.append(f"Прокурор: {prosecutor}")
     lines.append("")
@@ -4064,11 +4262,12 @@ def reorder_request(case: GovCase, prosecutor: str = "") -> str:
     for index, title in enumerate(order, start=1):
         lines.append(f"  {index}. {title}")
     lines.append("")
-    lines.append("Выполненные подэтапы не меняй — они уже закрыты "
+    lines.append("Выполненные шаги не меняй — они уже закрыты "
                  "постановлениями. Пересобери оставшийся порядок так, чтобы он "
                  f"был законным и рабочим, и подстрой под него {_final_word(case)}. "
                  "Верни новый порядок отдельным блоком (маркеры заданы в "
-                 "промте): название подэтапа и через тире — зачем он нужен.")
+                 "промте): название шага, через тире — вид деятельности и "
+                 "«ЗАЧЕМ:» зачем этот шаг нужен.")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -4146,13 +4345,17 @@ def intake_clarify_due(case: GovCase, mode: str = "") -> bool:
 
 
 def intake_clarify_label(case: GovCase, mode: str = "") -> str:
-    """Подпись раунда: «Этап 1-Уточнение» (v87, п.2).
+    """Подпись раунда перед первым постановлением (v87 п.2, v88 `flat_chain`).
 
-    Номер этапа — в нумерации режима (`gov_modes.node_display`), поэтому в
-    надзорном режиме подпись та же: первый узел показывается как «1».
+    В рассмотрении обращения это раунд ПЕРВОГО ШАГА («Шаг 1-Уточнение»): он
+    спрашивает недостающие реквизиты обращения. В постановлении прокурора шага
+    принятия обращения нет, поэтому раунд зовётся по описанию ситуации
+    (решение `ai_names_first_step_decree`).
     """
-    shown = modes.node_display(mode or getattr(case, "mode", "") or "", "1")
-    return f"Этап {shown or '1'}-Уточнение"
+    mode = mode or getattr(case, "mode", "") or ""
+    if modes.is_decree(mode):
+        return f"{steps.SITUATION_WORD}-Уточнение"
+    return f"{steps.caption_of(1)}-Уточнение"
 
 
 def intake_clarify_request_name(case: GovCase, mode: str = "") -> str:
@@ -4176,14 +4379,20 @@ def intake_clarify_request(case: GovCase, mode: str = "",
     """
     mode = modes.normalize(mode or getattr(case, "mode", "") or "")
     missing = missing_requisites(case, mode)
-    label = intake_clarify_label(case, mode)
     # v87.1 (работа над ошибками): «в память Постановление» — падежная
     # ошибка (профиль режима даёт именительный падеж), а «дата обращения» в
     # надзорном режиме — чужой реквизит: там дата и время события.
     date_word = ("дата и время события" if modes.is_decree(mode)
                  else "дата обращения")
+    # v88 (пункт 4 блока промта): шапка раунда — «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА N —
+    # ВОПРОСЫ ПРОКУРОРУ». У первого постановления это «Шаг 1», а в постановлении
+    # прокурора шага принятия нет: раунд зовётся по описанию ситуации
+    # (решение `ai_names_first_step_decree`).
+    head_word = (steps.caption_genitive_of(1).upper()
+                 if not modes.is_decree(mode) else
+                 steps.SITUATION_WORD.upper())
     lines: list = [
-        f"ЗАЯВКА НА {label.upper()} — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ "
+        f"ЗАЯВКА НА УТОЧНЕНИЕ {head_word} — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ "
         "ПОСТАНОВЛЕНИЕМ",
     ]
     if prosecutor:
@@ -4243,7 +4452,7 @@ def intake_clarify_request(case: GovCase, mode: str = "",
 
 
 def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
-    """Заявка раунда уточнения: «Этап 2.1-2 (уточнение)» (v68).
+    """Заявка раунда уточнения: «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 2 …» (v68, v88).
 
     Обратная связь по выгрузке «Постановление_68.7z»: прокурору между
     подэтапами нужен слой вопросов — «ИИ формирует вопросы, возможно с
@@ -4271,47 +4480,109 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
     * пересборка запрашивается ТОЛЬКО при поводе (решение `smart`).
     """
     parsed = ogp_stages.parse_node(kind)
-    etap, step = parsed["etap"], parsed["step"]
+    etap = parsed["etap"]
     node = case.work_node(kind)
     plan = case.current_plan() or []
     rounds = len(ogp_stages.clarify_rounds(case, kind))
-    label = ogp_chain.clarify_round_label(kind, rounds)
-    title = ""
-    for item in plan:
-        if int(item.get("n") or 0) == step:
-            title = str(item.get("title", "") or "")
-            break
-    if etap == 3:
-        # v87.1 (дефект 13): раунд уточнения итогового узла надзорного
-        # режима — про решение по существу дела, а не по обращению.
-        where = ("итоговое решение по существу дела (этап 3)"
-                 if _decree(case) else
-                 "итоговое решение по обращению (этап 3)")
-    else:
-        where = (f"постановление подэтапа {_shown(case, f'2.{step}')} из "
-                 f"{len(plan)}" + (f" — «{title}»" if title else ""))
-    # v87 (`supervision_preamble`, `request_name_mode_number`): в надзорном
-    # режиме обращения нет, а этап показывается в нумерации окна — «1.1», а не
-    # служебной «2.1». Прежняя шапка осталась у рассмотрения обращения: по ней
-    # промт узнаёт заявку раунда (промт 1.52, пункт 1 блока v87).
-    head_word = ("ПОСТАНОВЛЕНИЯ ПРОКУРОРА" if _decree(case) else "ПО ОБРАЩЕНИЮ")
+    shown_label = clarify_shown_label(kind, rounds, case.case_mode(),
+                                      len(plan))
+    # v88 (решение `flat_chain`): раунд привязан к ШАГУ, а не к этапу.
+    index = steps.number_by_case(case, kind)
+    where = steps.caption_of(index) or _shown(case, kind)
+    title = steps.step_title(case, kind)
+    if title:
+        where += f" — «{title}»"
+    previous = ogp_stages.previous_kind(case, kind)
+    previous_index = steps.number_by_case(case, previous) if previous else 0
+    previous_label = (steps.caption_of(previous_index)
+                      if previous_index else steps.SITUATION_WORD)
+    previous_title = steps.step_title(case, previous) if previous else ""
+    # v88 (пункт 4 блока промта): шапка заявки — «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА N —
+    # ВОПРОСЫ ПРОКУРОРУ». Служебный узел («2.1») и метка раунда прежнего вида
+    # («этап 2.1-2») в ней больше не печатаются.
+    genitive = steps.caption_genitive_of(index) or steps.SITUATION_WORD
     lines: list = [
-        f"ЗАЯВКА НА УТОЧНЕНИЕ {head_word} "
-        f"(этап {_shown(case, kind)}, раунд {_shown(case, label)}) "
-        "— ВОПРОСЫ ПРОКУРОРУ",
+        f"ЗАЯВКА НА УТОЧНЕНИЕ {genitive.upper()} — ВОПРОСЫ ПРОКУРОРУ "
+        f"(раунд {shown_label})",
     ]
     if prosecutor:
         lines.append(f"Прокурор: {prosecutor}")
     lines.append("")
-    lines.append(f"ЗАДАЧА: задай прокурору вопросы, без ответов на которые "
-                 f"{where} нельзя вынести верно и нельзя правильно определить "
-                 f"дальнейший порядок {_chain_of(case)}.")
-    lines.append("Документ в этом ответе НЕ нужен: постановление этого этапа "
-                 "уже вынесено (первый слой подэтапа). Нужны только вопросы.")
+    lines.append(f"ЗАДАЧА: один раунд уточнения между шагами цепочки. Задай "
+                 f"прокурору вопросы, без ответов на которые {where} нельзя "
+                 f"вынести верно и нельзя правильно определить дальнейший "
+                 f"порядок {_chain_of(case)}.")
+    lines.append("Документ в этом ответе НЕ нужен: постановление этого шага "
+                 "ещё не вынесено — раунд идёт ПЕРЕД ним (решение "
+                 "`clarify_on_step_press`). Нужны только вопросы.")
+    # v88 (решение `in_next_step_round`, пункт 4 блока промта): раунд содержит
+    # обе части — «после шага N-1» и «до шага N» — одним окном и одним блоком
+    # вопросов со сквозной нумерацией.
+    lines.append("")
+    lines.append(f"ЧТО ДАЛ ПРЕДЫДУЩИЙ ШАГ (спроси об этом, если ответа нет): "
+                 f"{previous_label}" +
+                 (f" — «{previous_title}»" if previous_title else "") + ".")
+    previous_node = case.work_node(previous) if previous else {}
+    previous_answer = (ogp_stages.answer_for_context(case, previous)
+                       if previous else "")
+    if previous_answer:
+        lines.append("  Ответ ИИ по предыдущему шагу (кратко, из памяти дела):")
+        for row in str(previous_answer).splitlines()[:12]:
+            lines.append("    " + row)
+    elif previous_node.get("answer"):
+        lines.append("  Ответ ИИ по предыдущему шагу есть в памяти дела.")
+    else:
+        lines.append("  Отдельного постановления у предыдущего шага нет — "
+                     "спроси прокурора о том, что по нему установлено.")
+    lines.append("  Спроси: исполнено ли постановление предыдущего шага, что "
+                 "получено в результате и как это меняет остаток цепочки.")
+    lines.append("")
+    lines.append(f"ЧЕГО НЕ ХВАТАЕТ ДЛЯ {genitive.upper()} И ДАЛЬНЕЙШИХ ШАГОВ:")
+    missing = missing_requisites(case, case.case_mode())
+    if missing:
+        lines.extend(f"  - {item}" for item in missing)
+    activity = steps.step_activity(case, kind)
+    if activity:
+        lines.append(f"  Вид деятельности на этом шаге (по твоему плану): "
+                     f"{activity} — спроси сведения, нужные именно для неё.")
+    lines.append("  Спроси сведения, нужные для этого шага и для дальнейших "
+                 "шагов цепочки: документ, дата, номер, лицо, полномочие, "
+                 "результат действия, норма.")
+    lines.append("")
+    lines.append("Верни ОДИН блок вопросов: сначала вопросы о результате "
+                 "предыдущего шага и его следствии, затем вопросы о сведениях "
+                 "для этого шага и дальнейших. Нумерация вопросов — одна "
+                 "сквозная, без разделения на два блока.")
+    # v88 (решение `links_per_page_after_step`, пункт 6 блока промта): прямые
+    # адреса страниц .png постановления ПРЕДЫДУЩЕГО шага прокурор даёт в этом же
+    # раунде — строка на страницу. Раздел печатается, когда страницы .png уже
+    # есть, а адреса ещё не даны; данные уходят в дело и в «VI. МАТЕРИАЛЫ ДЕЛА»
+    # итогового «Дела» без нового вопроса.
+    if previous and previous_index:
+        link_rows = step_link_rows(case_png_root(case), case, kind)
+        if link_rows:
+            lines.append("")
+            lines.append(f"ССЫЛКИ НА ПОСТАНОВЛЕНИЕ {steps.caption_of(previous_index).upper()} "
+                         "(ПО СТРАНИЦАМ) — прокурор вводит адрес каждой "
+                         "страницы .png этого постановления в том же окне "
+                         "раунда:")
+            for row in link_rows:
+                lines.append(f"  {row['label']}: "
+                             f"{row['link'] or '(адрес ещё не введён)'}")
+            lines.append("Ответ на этот раздел печатай служебными строками "
+                         f"«Ссылка шага {previous_index}, страница K: АДРЕС» — "
+                         "по одной строке на страницу, адрес дословно, без "
+                         "сокращений. Эти адреса клиент записывает в файл дела "
+                         "и сам вставляет в «VI. МАТЕРИАЛЫ ДЕЛА» итогового "
+                         "«Дела» (формат раздела — как в пункте 5 блока v87), "
+                         "поэтому в заявке «Дела» они придут готовыми "
+                         "строками: повторно спрашивать о них не нужно и свои "
+                         "адреса не подставляй.")
     if rounds:
-        lines.append(f"Это раунд {rounds + 1} из {ogp_stages.CLARIFY_MAX}: "
-                     "вопросы прошлых раундов и ответы прокурора на них — в "
-                     "разделе «УТОЧНЕНИЯ» ниже. Новых вопросов задавай только "
+        # v88 (решение `no_round_limit`): лимита раундов нет.
+        lines.append(f"Это раунд {rounds + 1} (лимита раундов нет). Вопросы "
+                     "прошлых раундов и ответы прокурора на них — в разделе "
+                     "«УТОЧНЕНИЯ ШАГОВ» ниже. Новых вопросов задавай только "
                      "столько, сколько действительно нужно; не переспрашивай "
                      "то, на что прокурор уже ответил.")
     lines.append("ВОПРОСОВ: от одного до шести, каждый — про одно конкретное "
@@ -4342,7 +4613,7 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
                  "образца: три знака «=» с обеих сторон обязательны. Нельзя "
                  "заменять «===» звёздочками или решётками, нельзя писать "
                  "заголовок словами без «===» и нельзя добавлять в него номер "
-                 "этапа — иначе клиент не найдёт блок, и прокурор увидит "
+                 "шага — иначе клиент не найдёт блок, и прокурор увидит "
                  "пустое окно «Уточнение»;")
     lines.append("2) каждый вопрос — отдельной НУМЕРОВАННОЙ строкой («1.», "
                  "«2.», «3.» … номера подряд, без пропусков), весь вопрос — в "
@@ -4367,7 +4638,7 @@ def clarify_request(case: GovCase, kind, prosecutor: str = "") -> str:
                      "Если нужно — после блока вопросов верни новый порядок "
                      f"{_chain_of(case)} тем же блоком плана, что и при "
                      "калибровке порядка (маркеры из промта): выполненные "
-                     "подэтапы не трогай и сохрани их названия дословно "
+                     "шаги не трогай и сохрани их названия дословно "
                      "первыми шагами, дальше — только то, что действительно "
                      "нужно по установленным обстоятельствам. Если порядок "
                      "менять не нужно — блока плана не добавляй.")
@@ -4405,17 +4676,18 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
 
     Без повода остаток цепочки автоматически не пересобирается — тогда
     пересборку прокурор запрашивает этой кнопкой явно. Ответ ИИ — только блок
-    плана этапа 2: он применяется тем же путём, что и согласованный порядок
-    (`GovCase.apply_new_order`), поэтому выполненные подэтапы не теряются.
+    плана цепочки: он применяется тем же путём, что и согласованный порядок
+    (`GovCase.apply_new_order`), поэтому выполненные шаги не теряются.
     """
     chain = case.active_chain()
     # v87.1 (работа над ошибками): шапка заявки говорила «ЦЕПОЧКИ ЭТАПА 2» в
     # обоих режимах, хотя тело той же заявки — в нумерации окна (`_chain_of`,
     # `_plan_header`, `_plan_rows`). В надзорном режиме этапа 2 нет: цепочка
     # постановлений по существу показана как «Этап 1».
-    lines = [("ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
-              "(Этап 1, адаптивный вариант)" if _decree(case)
-              else "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный вариант)")]
+    # v88 (решения `flat_chain` и `keep_chain_variants`): адаптивный вариант
+    # цепочки остаётся («Цепочка Z»), а шаги внутри него нумеруются сквозной
+    # нумерацией окна, поэтому шапка одна на оба режима.
+    lines = ["ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ШАГОВ (адаптивный вариант)"]
     if prosecutor:
         lines.append(f"Прокурор: {prosecutor}")
     lines.append("")
@@ -4436,7 +4708,7 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
         lines.append("")
     lines.append(f"ЗАДАЧА: по сведениям дела пересобери ОСТАТОК "
                  f"{_chain_of(case)} так, чтобы он был законным и рабочим. "
-                 "Выполненные подэтапы не меняй — они уже закрыты "
+                 "Выполненные шаги не меняй — они уже закрыты "
                  "постановлениями: сохрани их названия дословно первыми "
                  "шагами. Дальше оставь только то, что действительно нужно по "
                  "установленным обстоятельствам: лишний шаг убери, "
@@ -4444,7 +4716,8 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
                  "порядок.")
     lines.append(f"Ответь ТОЛЬКО блоком плана {_chain_of(case)} (маркеры из "
                  "промта, как при калибровке порядка): нумерованные строки "
-                 "«название подэтапа — зачем он нужен». Постановлений, "
+                 "«название шага — вид деятельности — ЗАЧЕМ: зачем он нужен». "
+                 "Постановлений, "
                  f"служебного блока {_check_word(case)}, цепочек-вариантов и "
                  "рекомендаций в этом ответе не нужно.")
     # v71 (решение пользователя `tolerant_plus_sample_plus_retry`): в выгрузке
@@ -4457,11 +4730,14 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
     lines.append("")
     lines.append("ФОРМАТ ОТВЕТА — скопируй эти строки ПОСИМВОЛЬНО:")
     lines.append(ogp_chain.PLAN_START)
-    lines.append("1. <название подэтапа дословно из текущего порядка> — <зачем "
-                 "он нужен>")
-    lines.append("2. <название следующего подэтапа> — <зачем он нужен>")
-    lines.append("3. <название нового подэтапа, если он появился по новым "
-                 "сведениям> — <зачем он нужен>")
+    # v88 (пункт 2 блока промта, решение `ai_named_steps`): строка плана несёт
+    # номер, НАЗВАНИЕ постановления, ВИД ДЕЯТЕЛЬНОСТИ (после «—») и «ЗАЧЕМ:».
+    lines.append("1. <название шага дословно из текущего порядка> — <вид "
+                 "деятельности> — ЗАЧЕМ: <зачем этот шаг нужен>")
+    lines.append("2. <название следующего шага> — <вид деятельности> — ЗАЧЕМ: "
+                 "<зачем этот шаг нужен>")
+    lines.append("3. <название нового шага, если он появился по новым "
+                 "сведениям> — <вид деятельности> — ЗАЧЕМ: <зачем он нужен>")
     lines.append(ogp_chain.PLAN_END)
     lines.append("")
     lines.append("ТРЕБОВАНИЯ К БЛОКУ ПЛАНА:")
@@ -4470,23 +4746,27 @@ def adaptive_request(case: GovCase, prosecutor: str = "") -> str:
     lines.append("2) каждый шаг — отдельной НУМЕРОВАННОЙ строкой («1.», «2.», "
                  "«3.» … номера подряд, без пропусков), весь шаг — в одной "
                  "строке, без переносов;")
-    lines.append("3) выполненные подэтапы идут первыми, их названия — дословно "
+    lines.append("3) выполненные шаги идут первыми, их названия — дословно "
                  f"из раздела «{_plan_header(case)}» выше;")
     lines.append("4) ничего, кроме этого блока, в ответе не печатай.")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def clarify_shown_label(kind, rounds: int, mode: str = "") -> str:
-    """Метка раунда уточнения в нумерации режима: «2.1-2» → «1.1-2» (v84).
+def clarify_shown_label(kind, rounds: int, mode: str = "",
+                        plan_size: int = 0) -> str:
+    """Метка раунда уточнения в нумерации окна: «2.1-2» → «2-2» (v88).
 
-    Хранение не меняется: внутри дела раунд по-прежнему привязан к узлу «2.1».
+    Хранение не меняется: внутри дела раунд по-прежнему привязан к служебному
+    узлу «2.1», а прокурор видит сквозной номер шага. Правило одно на все места
+    печати (решение v87.1 `one_round_label`, перенесено на плоскую нумерацию
+    решением v88 `one_round_before_and_after`).
     """
-    # v87.1: правило одно на все места печати — `gov_modes.shown_round_label`.
-    return modes.shown_round_label(
-        ogp_chain.clarify_round_label(kind, rounds), mode)
+    return steps.shown_round_label(
+        ogp_chain.clarify_round_label(kind, rounds), mode, plan_size)
 
 
-def clarify_request_name(kind, rounds: int, mode: str = "") -> str:
+def clarify_request_name(kind, rounds: int, mode: str = "",
+                         plan_size: int = 0) -> str:
     """Имя файла заявки уточнения в папке этапа: «Уточнение 1.1-2.txt».
 
     Решение пользователя `separate`: раунд сохраняется рядом с документом
@@ -4498,7 +4778,7 @@ def clarify_request_name(kind, rounds: int, mode: str = "") -> str:
     назывался «Уточнение 2.1-2.txt» — служебный номер узла («2.1») просачивался
     в имя, которое видит прокурор.
     """
-    return f"Уточнение {clarify_shown_label(kind, rounds, mode)}.txt"
+    return f"Уточнение {clarify_shown_label(kind, rounds, mode, plan_size)}.txt"
 
 
 def stage_artifacts(root, case: GovCase, kind: str, stage_index: int,

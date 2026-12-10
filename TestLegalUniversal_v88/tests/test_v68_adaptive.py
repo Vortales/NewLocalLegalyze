@@ -375,35 +375,59 @@ class AdaptiveChainTests(unittest.TestCase):
 
 class ClarifyLayerTests(unittest.TestCase):
 
-    def test_no_clarify_before_the_document_layer(self):
-        case = _case()
-        self.assertEqual(ogp_stages.clarify_target(case), "")
-        self.assertEqual(ogp_stages.clarify_caption(case), "")
-        self.assertFalse(ogp_stages.clarify_ready(case, "2.1"))
-        # Главная кнопка — как в v67: первый подэтап.
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.1")
+    def test_clarify_round_opens_before_the_document(self):
+        """Пин переписан в v88 (решение пользователя `clarify_on_step_press`).
 
-    def test_clarify_layer_opens_after_the_document(self):
+        Прежнее правило v68 («уточнение ПОСЛЕ документа подэтапа») снято:
+        раунд открывается ПЕРВЫМ нажатием на «Шаг N — название от ИИ», то есть
+        ДО постановления этого шага.
+        """
+        case = _case()
+        self.assertEqual(ogp_stages.clarify_target(case), "2.1")
+        self.assertEqual(ogp_stages.clarify_caption(case),
+                         "Шаг 2 — уточнение (раунд 2-2)")
+        self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
+        # Главная кнопка зовёт шаг, раунд которого открыт.
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 2")
+
+    def test_clarify_layer_moves_to_the_next_step(self):
+        """Пин переписан в v88 (`in_next_step_round`, `flat_chain`).
+
+        Документ шага вынесен — раунд этого шага пройден, открыт раунд
+        СЛЕДУЮЩЕГО шага: в нём и результат предыдущего, и сведения для этого.
+        """
         case = _case()
         _done_step(case, 1)
-        self.assertEqual(ogp_stages.clarify_target(case), "2.1")
-        self.assertEqual(ogp_stages.clarify_caption(case), "Этап 2.1-2 (уточнение)")
-        self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
-        self.assertIn("2.1-2", ogp_stages.clarify_hint(case))
-        state = ogp_stages.node_state(case, "2.1")
+        self.assertFalse(ogp_stages.clarify_ready(case, "2.1"))
+        self.assertEqual(ogp_stages.clarify_target(case), "2.2")
+        self.assertEqual(ogp_stages.clarify_caption(case),
+                         "Шаг 3 — уточнение (раунд 3-2)")
+        self.assertTrue(ogp_stages.clarify_ready(case, "2.2"))
+        self.assertIn("3-2", ogp_stages.clarify_hint(case))
+        state = ogp_stages.node_state(case, "2.2")
         self.assertTrue(state["clarify"]["ready"])
-        self.assertEqual(state["clarify"]["label"], "2.1-2")
-        self.assertEqual(state["clarify"]["target"], "2.1")
+        self.assertEqual(state["clarify"]["label"], "3-2")
+        self.assertEqual(state["clarify"]["target"], "2.2")
+        # Предыдущий шаг раунда назван в подсказке и в заявке.
+        self.assertEqual(ogp_stages.previous_kind(case, "2.2"), "2.1")
+        request = gc.clarify_request(case, "2.2")
+        self.assertIn("ЧТО ДАЛ ПРЕДЫДУЩИЙ ШАГ", request)
+        self.assertIn("Шаг 2", request)
+        self.assertIn("ЧЕГО НЕ ХВАТАЕТ ДЛЯ ШАГА 3 И ДАЛЬНЕЙШИХ ШАГОВ", request)
 
     def test_clarify_does_not_block_the_chain_order(self):
-        """Решение `optional`: порядок и блокировки v67 не меняются."""
+        """Решение `optional`: порядок и блокировки v67 не меняются.
+
+        Пин переписан в v88 (`flat_chain`, `in_next_step_round`): раунд живёт
+        на следующем шаге, а подписи — в плоской нумерации.
+        """
         case = _case()
         _done_step(case, 1)
         self.assertEqual(case.next_work_step(), 2)
         self.assertTrue(ogp_stages.node_state(case, "2.2")["can_run"])
         self.assertFalse(ogp_stages.node_state(case, "2.3")["can_run"])
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
-        case.apply_clarify_answer("2.1", CLARIFY_ANSWER.split("===ПЛАН")[0])
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
+        case.apply_clarify_answer("2.2", CLARIFY_ANSWER.split("===ПЛАН")[0])
         self.assertEqual(case.next_work_step(), 2)
         self.assertTrue(ogp_stages.node_state(case, "2.2")["can_run"])
         self.assertTrue(ogp_stages.node_state(case, "2.1")["done"])
@@ -416,50 +440,73 @@ class ClarifyLayerTests(unittest.TestCase):
         self.assertFalse(ogp_stages.clarify_ready(case, "1"))
 
     def test_stage_three_gets_a_clarify_round(self):
-        """Решение `stage2_3`: слой работает и на этапе 3 (итог)."""
+        """Решение `stage2_3`: раунд работает и на последнем шаге цепочки.
+
+        Пин переписан в v88 (`flat_chain`, `clarify_on_step_press`): узел «3»
+        цепочки из пяти шагов — предпоследний «Шаг 7», а раунд открывается ДО
+        его постановления.
+        """
         case = _case()
         for number in range(1, len(case.current_plan()) + 1):
             _done_step(case, number)
+        self.assertEqual(ogp_stages.clarify_target(case), "3")
+        self.assertEqual(ogp_stages.clarify_caption(case),
+                         "Шаг 7 — уточнение (раунд 7-2)")
+        self.assertTrue(ogp_stages.clarify_ready(case, "3"))
+        # Документ шага вынесен — раунд по нему закрыт.
         case.set_work_node("3", answer="ПОСТАНОВИЛ: передать материал в суд.",
                            done=True, verdict="positive")
-        self.assertEqual(ogp_stages.clarify_target(case), "3")
-        self.assertEqual(ogp_stages.clarify_caption(case), "Этап 3-2 (уточнение)")
-        self.assertTrue(ogp_stages.clarify_ready(case, "3"))
+        self.assertFalse(ogp_stages.clarify_ready(case, "3"))
 
-    def test_rounds_are_capped_at_five(self):
-        """Решение `cap5`: потолок 5 раундов на узел."""
+    def test_rounds_have_no_limit(self):
+        """Пин переписан в v88 (решение пользователя `no_round_limit`).
+
+        Прежнее решение `cap5` (потолок пять раундов на узел) снято: вопросы
+        идут, пока ИИ не ответит «Сведений достаточно: уточнение не
+        требуется». Стоп-кран прокурора при этом остаётся (решение v85
+        `unlimited_with_brake`).
+        """
         case = _case()
-        _done_step(case, 1)
+        self.assertEqual(ogp_stages.CLARIFY_MAX, 0)
+        self.assertIn("лимита нет", ogp_stages.clarify_limit_text(3))
         block = CLARIFY_ANSWER.split("===ПЛАН")[0]
-        for index in range(ogp_stages.CLARIFY_MAX):
+        for index in range(7):
             self.assertTrue(ogp_stages.clarify_ready(case, "2.1"), index)
             row = case.apply_clarify_answer("2.1", block)
             self.assertEqual(row["n"], index + 1)
+            # Хранение служебное («2.1-2»), печать окна — плоская («2-2»).
             self.assertEqual(row["label"], f"2.1-{index + 2}")
+            self.assertEqual(
+                ogp_stages.shown_clarify_label(case, row["label"]),
+                f"2-{index + 2}")
             case.set_clarify_answers("2.1", [{"n": 1, "chosen": ["Нет"], "own": ""}])
-        self.assertEqual(len(ogp_stages.clarify_rounds(case, "2.1")),
-                         ogp_stages.CLARIFY_MAX)
-        self.assertFalse(ogp_stages.clarify_ready(case, "2.1"))
-        self.assertEqual(ogp_stages.clarify_target(case), "")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        self.assertEqual(len(ogp_stages.clarify_rounds(case, "2.1")), 7)
+        self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
+        self.assertEqual(ogp_stages.clarify_target(case), "2.1")
 
     def test_enough_closes_the_layer_and_returns_the_v67_flow(self):
+        # Пин переписан в v88 (`no_round_limit`, `flat_chain`, пункт 5 блока
+        # промта): стоп-кран закрывает раунды шага, а ответы уходят в память
+        # дела разделом «УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора)».
         case = _case()
-        _done_step(case, 1)
         case.apply_clarify_answer("2.1", CLARIFY_ANSWER.split("===ПЛАН")[0])
         case.close_clarify("2.1")
         self.assertTrue(ogp_stages.clarify_closed(case, "2.1"))
         self.assertFalse(ogp_stages.clarify_ready(case, "2.1"))
         self.assertEqual(ogp_stages.clarify_target(case), "")
         self.assertEqual(ogp_stages.clarify_caption(case), "")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
-        # Ответы раунда при этом остаются в деле и уходят в память дела.
-        self.assertIn("УТОЧНЕНИЯ ПОДЭТАПА 2.1", ogp_stages.context_block(case, "2.2"))
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 2")
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):",
+                      ogp_stages.context_block(case, "2.1"))
+        self.assertIn("уточнение шага 2", ogp_stages.context_block(case, "2.1"))
 
     def test_answer_without_questions_is_recorded_as_enough(self):
-        """Кривой блок: текст ответа сохранён, вопросов нет (решение `cap5`)."""
+        """Кривой блок: текст ответа сохранён, вопросов нет.
+
+        Пин переписан в v88 (`clarify_on_step_press`): раунд живёт ДО
+        документа шага, поэтому `_done_step` здесь не нужен.
+        """
         case = _case()
-        _done_step(case, 1)
         row = case.apply_clarify_answer(
             "2.1", "Сведений достаточно: уточнение не требуется. Пояснения "
                    "вице-губернатора подтверждают законность внесения.")
@@ -471,15 +518,25 @@ class ClarifyLayerTests(unittest.TestCase):
         self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
         self.assertEqual(ogp_stages.clarify_open_round(case, "2.1"), {})
 
-    def test_stale_input_hides_the_clarify_layer(self):
-        """Поле 1 изменено после ответа — сначала прогнать подэтап (порядок v67)."""
+    def test_stale_input_reopens_the_clarify_round(self):
+        """Пин переписан в v88 (`clarify_on_step_press`, `in_next_step_round`).
+
+        Прежнее правило («устаревший ввод прячет слой уточнения — сначала
+        прогнать подэтап») снято: раунд идёт ДО документа шага, поэтому новый
+        ввод прокурора попадает именно в раунд этого шага. Если документ уже
+        вынесен и ввод изменился (`stale`), раунд шага открывается снова —
+        постановление придётся переснять.
+        """
         case = _case()
-        _done_step(case, 1)
         self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
         case.set_node_input("2.1", "новые сведения прокурора")
-        self.assertTrue(case.work_node("2.1")["stale"])
+        self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
+        self.assertEqual(ogp_stages.clarify_target(case), "2.1")
+        _done_step(case, 1)
         self.assertFalse(ogp_stages.clarify_ready(case, "2.1"))
-        self.assertEqual(ogp_stages.clarify_target(case), "")
+        case.set_node_input("2.1", "сведения изменились после постановления")
+        self.assertTrue(case.work_node("2.1")["stale"])
+        self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
 
 
 # --------------------------------------------------------------------------- #
@@ -528,29 +585,39 @@ class ClarifyStorageTests(unittest.TestCase):
              "own": ""},
         ], known=GOVERNOR_NOTES)
         request = gc.clarify_request(case, "2.1", "Marcus Nomad")
-        self.assertIn("УТОЧНЕНИЯ ПОДЭТАПА 2.1 (вопрос — ответ):", request)
+        # Пин переписан в v88 (пункт 5 блока промта 1.53): раздел ответов
+        # прокурора называется «УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора)»,
+        # а строка раунда несёт сквозной номер шага.
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):", request)
+        self.assertIn("уточнение шага 2 · раунд 1 · 2-2", request)
         self.assertIn("Ответ прокурора: Да, пояснение подтверждает законность "
                       "внесения", request)
         self.assertIn("Что стало известно (ввод прокурора):", request)
         self.assertIn("ОФИЦИАЛЬНЫЕ ПОЯСНЕНИЯ вице-губернатора", request)
-        # Документ следующего подэтапа видит те же сведения.
+        # Документ следующего шага видит те же сведения.
         document = gc.node_document_request(case, "2.2", "Marcus Nomad")
-        self.assertIn("УТОЧНЕНИЯ ПОДЭТАПА 2.1 (вопрос — ответ):", document)
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):", document)
         self.assertIn("Да, пояснение подтверждает законность внесения", document)
         self.assertIn("ордера AS №200 от 19.11.2026", document)
 
     def test_request_file_name_and_header(self):
         case = _case()
         _done_step(case, 1)
-        self.assertEqual(gc.clarify_request_name("2.1", 0), "Уточнение 2.1-2.txt")
-        self.assertEqual(gc.clarify_request_name("2.1", 1), "Уточнение 2.1-3.txt")
-        self.assertEqual(gc.clarify_request_name("3", 0), "Уточнение 3-2.txt")
+        # Пин переписан в v88 (`flat_chain`, `one_round_before_and_after`):
+        # метка раунда в имени файла — плоская («2-2»), а узел «3» цепочки из
+        # пяти шагов — «Шаг 7», поэтому размер цепочки обязателен.
+        self.assertEqual(gc.clarify_request_name("2.1", 0), "Уточнение 2-2.txt")
+        self.assertEqual(gc.clarify_request_name("2.1", 1), "Уточнение 2-3.txt")
+        self.assertEqual(gc.clarify_request_name("3", 0, "review", 5),
+                         "Уточнение 7-2.txt")
         request = gc.clarify_request(case, "2.1", "Marcus Nomad")
-        self.assertIn("ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ (этап 2.1, раунд 2.1-2)",
-                      request)
+        # Пункт 4 блока v88 промта 1.53: шапка заявки раунда.
+        self.assertIn("ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 2 — ВОПРОСЫ ПРОКУРОРУ "
+                      "(раунд 2-2)", request)
         self.assertIn("Прокурор: Marcus Nomad", request)
-        self.assertIn("СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих этапов):", request)
+        self.assertIn("СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих шагов):", request)
         self.assertIn("Документ в этом ответе НЕ нужен", request)
+        self.assertIn("Верни ОДИН блок вопросов", request)
 
     def test_rounds_survive_save_and_load(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -598,8 +665,9 @@ class AdaptiveRebuildTests(unittest.TestCase):
         self.assertNotIn("АДАПТАЦИЯ ЦЕПОЧКИ", gc.clarify_request(case, "2.1"))
         self.assertNotIn("АДАПТАЦИЯ ЦЕПОЧКИ",
                          gc.node_document_request(case, "2.2", "Marcus Nomad"))
-        # Без повода заявка документа прямо запрещает менять порядок.
-        self.assertIn("Порядок этапа 2 в этом ответе не меняй",
+        # Без повода заявка раунда прямо запрещает менять порядок.
+        # Пин переписан в v88 (`flat_chain`): порядок — у цепочки шагов.
+        self.assertIn("Порядок цепочки шагов в этом ответе не меняй",
                       gc.clarify_request(case, "2.1"))
 
     def test_clarify_answers_are_a_reason(self):
@@ -618,8 +686,11 @@ class AdaptiveRebuildTests(unittest.TestCase):
         self.assertTrue(ogp_stages.adaptive_due(case))
         request = gc.clarify_request(case, "2.1", "Marcus Nomad")
         self.assertIn("АДАПТАЦИЯ ЦЕПОЧКИ (повод:", request)
-        self.assertIn("выполненные подэтапы не трогай", request)
-        # Заявка документа следующего подэтапа несёт то же задание.
+        # Пин переписан в v88 (`flat_chain`): пересобирается остаток цепочки
+        # шагов, а не «этапа 2».
+        self.assertIn("выполненные шаги не трогай", request)
+        self.assertIn("в порядке цепочки шагов", reason)
+        # Заявка документа следующего шага несёт то же задание.
         self.assertIn("АДАПТАЦИЯ ЦЕПОЧКИ (повод:",
                       gc.node_document_request(case, "2.2", "Marcus Nomad"))
 
@@ -688,20 +759,23 @@ class AdaptiveRebuildTests(unittest.TestCase):
         self.assertEqual(case.next_work_step(), 2)
         request = gc.node_document_request(case, "2.2", "Marcus Nomad")
         self.assertIn("«Об отказе в удовлетворении обращения»", request)
-        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: 2.1) Об истребовании информации",
+        # Пин переписан в v88 (`flat_chain`): строки порядка — шаги цепочки.
+        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: Шаг 2) Об истребовании информации",
                       request)
-        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: 2.2) Об отказе в удовлетворении "
+        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: Шаг 3) Об отказе в удовлетворении "
                       "обращения", request)
 
     def test_manual_adaptation_request(self):
         case = _case()
         _done_step(case, 1)
         request = gc.adaptive_request(case, "Marcus Nomad")
-        self.assertIn("ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный вариант)",
+        # Пин переписан в v88 (`flat_chain`, `keep_chain_variants`): одна
+        # цепочка шагов — одна шапка адаптации на оба режима.
+        self.assertIn("ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ШАГОВ (адаптивный вариант)",
                       request)
-        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2", request)
+        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ШАГОВ", request)
         self.assertIn("выполнен", request)
-        self.assertIn("Ответь ТОЛЬКО блоком плана этапа 2", request)
+        self.assertIn("Ответь ТОЛЬКО блоком плана цепочки шагов", request)
         self.assertIn("СВЕДЕНИЯ ПО ДЕЛУ", request)
         # v71 (решение пользователя `tolerant_plus_sample_plus_retry`): заявка
         # адаптации несёт ДОСЛОВНЫЙ образец блока плана — те же два маркера,
@@ -716,8 +790,10 @@ class AdaptiveRebuildTests(unittest.TestCase):
             self.assertNotIn(marker, request)
         self.assertIn(ogp_chain.PLAN_START, request)
         self.assertIn(ogp_chain.PLAN_END, request)
-        self.assertIn("1. <название подэтапа дословно из текущего порядка>",
-                      request)
+        # Пин переписан в v88 (пункт 2 блока промта, `ai_named_steps`):
+        # строка плана несёт название, вид деятельности и «ЗАЧЕМ:».
+        self.assertIn("1. <название шага дословно из текущего порядка> — "
+                      "<вид деятельности> — ЗАЧЕМ:", request)
 
     def test_no_answer_markers_in_any_request(self):
         """Правило v44: заявка не содержит строк-маркеров ответа."""
@@ -774,15 +850,19 @@ class ReportedCaseTests(unittest.TestCase):
     """Дело из «Постановление_68.7z» проходит по новому сценарию."""
 
     def test_governor_notes_change_the_chain(self):
+        # Пин переписан в v88 (решения `flat_chain`, `clarify_on_step_press`,
+        # `in_next_step_round`): раунд живёт на СЛЕДУЮЩЕМ шаге, а подписи — в
+        # плоской нумерации («Шаг 3 — уточнение (раунд 3-2)»).
         case = _case()
-        # 1. Слой «2.1-1»: постановление об истребовании информации вынесено.
+        # 1. Постановление первого шага цепочки вынесено («Об истребовании
+        #    информации», узел «2.1» — «Шаг 2»).
         _done_step(case, 1, title="Об истребовании информации")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
         self.assertEqual(ogp_stages.clarify_caption(case),
-                         "Этап 2.1-2 (уточнение)")
-        # 2. Слой «2.1-2»: прокурор запрашивает уточнение и отвечает на вопросы.
-        case.apply_clarify_answer("2.1", CLARIFY_ANSWER)
-        case.set_clarify_answers("2.1", [
+                         "Шаг 3 — уточнение (раунд 3-2)")
+        # 2. Раунд шага 3 (узел «2.2»): прокурор отвечает на вопросы.
+        case.apply_clarify_answer("2.2", CLARIFY_ANSWER)
+        case.set_clarify_answers("2.2", [
             {"n": 1, "question": "Получено ли официальное пояснение?",
              "chosen": ["Да, пояснение подтверждает законность внесения"],
              "own": ""},
@@ -800,28 +880,31 @@ class ReportedCaseTests(unittest.TestCase):
         self.assertNotIn("О возбуждении уголовного дела", titles)
         self.assertNotIn("О передаче материала в суд", titles)
         self.assertEqual(titles[-1], "Об отказе в удовлетворении обращения")
-        # 4. Прокурор останавливает уточнения и выносит новый подэтап 2.2.
-        case.close_clarify("2.1")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        # 4. Прокурор останавливает уточнения и выносит новый шаг 3.
+        case.close_clarify("2.2")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
         request = gc.node_document_request(case, "2.2", "Marcus Nomad")
-        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 2.2 из 2 — "
+        self.assertIn("ЗАДАЧА: вынеси постановление шаг 3 цепочки из 2 шагов — "
                       "«Об отказе в удовлетворении обращения»", request)
         self.assertIn("Ордер AS №200 от 19.11.2026", request)
-        # 5. После него открыт этап 3 — отказ, а не передача в суд.
+        # 5. После него открыт предпоследний шаг — отказ, а не передача в суд.
         _done_step(case, 2, title="Об отказе в удовлетворении обращения")
         self.assertEqual(case.next_work_step(), 0)
         self.assertTrue(ogp_stages.node_state(case, "3")["can_run"])
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 3")
+        self.assertEqual(ogp_stages.node_caption(case),
+                         "Шаг 4 — Завершение обращения")
 
     def test_the_same_case_without_adaptive_behaves_as_v67(self):
         """То же дело в прежнем выпуске: порядок не меняется (решение `new_only`)."""
         case = _case(adaptive=False)
         _done_step(case, 1, title="Об истребовании информации")
         self.assertEqual(ogp_stages.clarify_target(case), "")
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.2")
+        # Пин переписан в v88 (`flat_chain`): подпись — «Шаг 3», а раздел
+        # ответов прокурора называется «УТОЧНЕНИЯ ШАГОВ».
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 3")
         request = gc.node_document_request(case, "2.2", "Marcus Nomad")
         self.assertIn("О получении ордера Access to Investigation", request)
-        self.assertNotIn("УТОЧНЕНИЯ ПОДЭТАПА", request)
+        self.assertNotIn("УТОЧНЕНИЯ ШАГОВ", request)
         self.assertNotIn("АДАПТАЦИЯ ЦЕПОЧКИ", request)
 
 

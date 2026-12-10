@@ -847,7 +847,9 @@ class IntakeRequestTests(_PromptConfigMixin, unittest.TestCase):
     def test_request_fits_the_length_limit(self):
         limit = pdata._INTAKE_REQUEST_LIMIT
         self.assertEqual(limit, 6000)
-        self.assertEqual(len(self.text), 4828,
+        # Пин переписан в v88 (`flat_chain`): шапка заявки стала «(ШАГ 1)»
+        # вместо «(ЭТАП 1)» — на один знак короче, 4828 → 4827.
+        self.assertEqual(len(self.text), 4827,
                          "длина заявки пинится в ИСПРАВЛЕНИЯ_v74.md")
         self.assertLessEqual(len(self.text), limit)
 

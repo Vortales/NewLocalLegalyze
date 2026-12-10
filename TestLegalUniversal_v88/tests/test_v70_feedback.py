@@ -410,8 +410,11 @@ class Stage3CloseButtonTests(unittest.TestCase):
 
     def test_caption_is_close_after_stage3(self):
         case = self._stage3_case()
+        # Пин переписан в v88 (решение `flat_chain`): узел «3» цепочки из
+        # пяти шагов — предпоследний «Шаг 7 — Завершение обращения».
         self.assertEqual(case.next_work_step(), 0)
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 3")
+        self.assertEqual(ogp_stages.node_caption(case),
+                         "Шаг 7 — Завершение обращения")
         self.assertFalse(ogp_stages.stage3_done(case))
         case.set_work_node("3", answer="ПОСТАНОВЛЕНИЕ\nНомер: 0001-6",
                            done=True, doc_number="0001-6",
@@ -424,10 +427,11 @@ class Stage3CloseButtonTests(unittest.TestCase):
         # в выгрузке «Постановление_76.7z» его затёрла заявка уточнения этапа 3
         # (16:05:10), и обращение закрылось в 16:06:14 без дела.
         self.assertEqual(ogp_stages.node_caption(case),
-                         ogp_stages.DOSSIER_CAPTION)
+                         ogp_stages.dossier_caption(case))
         self.assertEqual(ogp_stages.DOSSIER_CAPTION, "Дело")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 8 — Дело")
         self.assertEqual(ogp_stages.close_blocked(case),
-                         "итоговое дело не собрано (четвёртый этап «Дело»)")
+                         "итоговое дело не собрано (последний шаг «Дело»)")
         case.set_dossier(png="C:/x/Дело-1.png", html="C:/x/Дело-1.html")
         self.assertTrue(ogp_stages.dossier_printed(case))
         self.assertEqual(ogp_stages.node_caption(case),
@@ -442,8 +446,9 @@ class Stage3CloseButtonTests(unittest.TestCase):
         self.assertTrue(ogp_stages.stage3_done(case))
 
     def test_caption_before_stage3_is_untouched(self):
+        # Пин переписан в v88 (`flat_chain`): первый шаг цепочки — «Шаг 2».
         case = _case(adaptive=True)
-        self.assertEqual(ogp_stages.node_caption(case), "Этап 2.1")
+        self.assertEqual(ogp_stages.node_caption(case), "Шаг 2")
         _done_step(case, 1, title="Об истребовании видеофиксации")
         self.assertNotEqual(ogp_stages.node_caption(case),
                             ogp_stages.CLOSE_CAPTION)

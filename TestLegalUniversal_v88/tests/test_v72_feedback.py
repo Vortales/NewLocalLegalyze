@@ -297,10 +297,11 @@ class DossierTests(unittest.TestCase):
 class ClarifyCycleTests(unittest.TestCase):
 
     def test_enough_finishes_the_node(self):
+        # Пин переписан в v88 (решение `clarify_on_step_press`): раунд шага
+        # открыт ДО его постановления, поэтому «Сведений достаточно» приходит
+        # по шагу, документ которого ещё не вынесен (`_done_step` здесь лишний —
+        # он закрывал бы раунд этого шага).
         case = _case()
-        _done_step(case, 1, title="Об истребовании информации")
-        case.set_work_node("2.1", input="ввод", answer="ответ ИИ", done=True,
-                           verdict="positive")
         self.assertTrue(ogp_stages.clarify_ready(case, "2.1"))
         case.apply_clarify_answer(
             "2.1", "===УТОЧНЕНИЕ ЭТАПА===\nСведений достаточно: уточнение не "

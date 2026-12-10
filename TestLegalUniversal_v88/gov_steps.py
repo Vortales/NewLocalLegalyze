@@ -57,6 +57,10 @@ import ogp_chain
 
 #: Слово нумерации окна: «Шаг 1», «Шаг 2» … (решение `flat_chain`).
 STEP_WORD = "Шаг"
+#: Родительный падеж слова шага — для подписей («для Шага 2»).
+STEP_WORD_GENITIVE = "Шага"
+#: Дательный падеж слова шага — для текста заявок («Ответ ИИ по шагу 1»).
+STEP_WORD_DATIVE = "Шагу"
 #: Последний шаг цепочки — формирование «Дела» (решение `ai_decides_final_step`).
 DOSSIER_WORD = "Дело"
 #: Служебный признак шага «Дело» в плоской цепочке: узла дела у него нет,
@@ -185,6 +189,23 @@ def caption_of(index) -> str:
     """«Шаг 2» по номеру (пустая строка, если номера нет)."""
     index = int(index or 0)
     return f"{STEP_WORD} {index}" if index > 0 else ""
+
+
+def caption_genitive_of(index) -> str:
+    """«Шага 2» — родительный падеж для подписей кнопок и заявок."""
+    index = int(index or 0)
+    return f"{STEP_WORD_GENITIVE} {index}" if index > 0 else ""
+
+
+def caption_dative_of(index) -> str:
+    """«Шагу 2» — дательный падеж для текста заявок и памяти дела."""
+    index = int(index or 0)
+    return f"{STEP_WORD_DATIVE} {index}" if index > 0 else ""
+
+
+def caption_genitive(mode, kind, size: int = 0) -> str:
+    """«Шага 2» по режиму, узлу и размеру цепочки."""
+    return caption_genitive_of(number(mode, kind, size))
 
 
 def caption(mode, kind, size: int = 0) -> str:

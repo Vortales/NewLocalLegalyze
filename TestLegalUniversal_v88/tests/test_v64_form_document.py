@@ -211,11 +211,13 @@ class V64FormDocumentRequestTests(unittest.TestCase):
 
     def test_stage1_names_the_document_of_stage_one(self):
         text = gc.node_document_request(self.case, "1", "Jonathan Raine")
+        # Пин переписан в v88 (решение пользователя `flat_chain`): шапка
+        # заявки говорит «ШАГ 1», а память дела — «Ответ ИИ по шагу 1:».
         self.assertTrue(text.startswith(
-            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 1) — ДОКУМЕНТ"))
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (ШАГ 1) — ДОКУМЕНТ"))
         self.assertIn("О принятии обращения к собственному производству", text)
         self.assertIn("Санкцию не назначай", text)
-        self.assertIn("Ответ ИИ по этапу 1:", text)
+        self.assertIn("Ответ ИИ по шагу 1:", text)
         self.assertNotIn("РЕКОМЕНДАЦИИ", text)
         self.assertNotIn("ЦЕПОЧКА B:", text)
 
@@ -225,10 +227,12 @@ class V64FormDocumentRequestTests(unittest.TestCase):
                            done=True, input="Запрошены данные ГИБДД")
         case.set_work_node("2.2", input="Видеофиксация получена, тайм-код 00:04")
         text = gc.node_document_request(case, "2.2", "Jonathan Raine")
-        self.assertIn("(этап 2.2) — ДОКУМЕНТ", text)
-        # память дела: этап 1 и пройденный 2.1
-        self.assertIn("ЭТАП 1 — решение:", text)
-        self.assertIn("ПОДЭТАП 2.1", text)
+        # Пин переписан в v88 (`flat_chain`): узел «2.2» цепочки из четырёх
+        # шагов — это «Шаг 3», а память дела печатает «ШАГ 1» и «ШАГ 2».
+        self.assertIn("(ШАГ 3) — ДОКУМЕНТ", text)
+        self.assertIn("СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих шагов):", text)
+        self.assertIn("ШАГ 1 — решение:", text)
+        self.assertIn("ШАГ 2 — ", text)
         self.assertIn("ПОСТАНОВИЛ: истребовать сведения", text)
         # поле 1 текущего узла
         self.assertIn("ЧТО СТАЛО ИЗВЕСТНО (ввод прокурора, учти обязательно):",
@@ -241,12 +245,18 @@ class V64FormDocumentRequestTests(unittest.TestCase):
     def test_step_request_works_without_its_own_answer(self):
         """«Ответ ИИ» текущего узла идёт в заявку, только если он есть."""
         text = gc.node_document_request(self.case, "2.2", "Jonathan Raine")
-        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 2.2", text)
-        self.assertNotIn("ПОДЭТАП 2.2", text)
+        # Пин переписан в v88 (`flat_chain`, `ai_named_steps`): задача называет
+        # сквозной номер шага, а название постановления — дословно из плана ИИ.
+        self.assertIn("ЗАДАЧА: вынеси постановление шаг 3 цепочки из 4 шагов",
+                      text)
+        self.assertIn("«Об истребовании информации»", text)
+        self.assertNotIn("ШАГ 3 — ", text)
 
     def test_stage3_request_is_the_final_decision(self):
         text = gc.node_document_request(self.case, "3", "Jonathan Raine")
-        self.assertIn("(этап 3) — ДОКУМЕНТ", text)
+        # Пин переписан в v88 (`flat_chain`): узел «3» цепочки из четырёх
+        # шагов — предпоследний «Шаг 6» (последний — «Дело»).
+        self.assertIn("(ШАГ 6) — ДОКУМЕНТ", text)
         self.assertIn("ИТОГОВОЕ решение по обращению", text)
 
     def test_request_has_no_answer_markers(self):
@@ -294,8 +304,9 @@ class V64FormButtonSendsTests(unittest.TestCase):
         # (единственный запрос к ИИ), и ручной повтор «Сформировать».
         self.assertIn("request_path = folder / request_name", self.block)
         self.assertIn('request_name="Заявка (Сформировать).txt"', self.block)
-        # v87 (`request_name_mode_number`): номер — в нумерации окна.
-        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', self.ui)
+        # Пин переписан в v88 (`flat_chain`): номер — в нумерации окна, а окно
+        # показывает плоскую цепочку шагов («Заявка (Шаг 3).txt»).
+        self.assertIn('request_name=f"Заявка ({shown}).txt"', self.ui)
         self.assertIn("ai_request.write_appeal_file", self.block)
         self.assertIn("ai_request.document_message", self.block)
         self.assertIn('folder / "Заявка-поля.json"', self.block)
@@ -449,26 +460,34 @@ class V64PromptTests(unittest.TestCase):
         case.mark_work_step(1, doc_number="AG-1")
         step = gc.node_document_request(case, "2.2", "Jonathan Raine")
         node = gc.node_request(case, "2.2", "Jonathan Raine")
-        for label in ("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 1) — ДОКУМЕНТ",
-                      "СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих этапов):",
+        # Пин переписан в v88 (`flat_chain`, `ai_named_steps`): разделы заявки
+        # говорят о шагах плоской цепочки, а вид деятельности шага называет ИИ.
+        for label in ("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (ШАГ 1) — ДОКУМЕНТ",
+                      "СВЕДЕНИЯ ПО ДЕЛУ (память предыдущих шагов):",
                       "ОБРАЩЕНИЕ (текст целиком — во вложении «Обращение.txt»):",
-                      "ЭТАП 1 — решение:",
+                      "ШАГ 1 — решение:",
                       "ЗАДАЧА:"):
             self.assertIn(label, stage1, label)
         for label in ("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ:", "ОСТАЛОСЬ ПО ПЛАНУ:",
-                      "ЗАЧЕМ ЭТОТ ПОДЭТАП:", "ВАРИАНТ ЦЕПОЧКИ:",
-                      "ПОДЭТАП 2.1", "ЗАДАЧА: вынеси постановление по подэтапу 2.2"):
+                      "ЗАЧЕМ ЭТОТ ШАГ:", "ВАРИАНТ ЦЕПОЧКИ:",
+                      "ШАГ 2 — ",
+                      "ЗАДАЧА: вынеси постановление шаг 3 цепочки из 4 шагов"):
             self.assertIn(label, step + node, label)
 
     def test_intake_request_label_is_described(self):
-        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)", self.text)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): промт 1.53
+        # описывает шапки заявок v88 — «(ШАГ 1)» вместо «(этап 1)». Прежняя
+        # шапка остаётся в промте историей (пункт 9 блока v88).
+        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (ШАГ 1)", self.text)
         request = gc.intake_request(self.case, "Jonathan Raine")
-        self.assertTrue(request.startswith("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)"))
+        self.assertTrue(request.startswith("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (ШАГ 1)"))
 
     def test_reorder_request_label_is_described(self):
-        self.assertIn("ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2", self.text)
+        # Пин переписан в v88 (`flat_chain`, `keep_chain_variants`): одна
+        # цепочка шагов — одна шапка калибровки на оба режима.
+        self.assertIn("ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ", self.text)
         request = gc.reorder_request(self.case, "Jonathan Raine")
-        self.assertTrue(request.startswith("ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2"))
+        self.assertTrue(request.startswith("ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ"))
 
     def test_recommendations_are_claimed_by_the_client(self):
         self.assertIn("показывает прокурору подсказкой", self.text)
