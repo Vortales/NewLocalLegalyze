@@ -914,20 +914,25 @@ class DecreeNodeGateTests(unittest.TestCase):
     def test_the_first_decree_is_runnable(self):
         state = stages.node_state(_decree_case(), "2.1")
         self.assertTrue(state["can_run"], state["hint"])
-        self.assertNotIn("Сначала выполните этап 1", state["hint"])
+        self.assertNotIn("Сначала выполните шаг 1", state["hint"])
 
-    def test_the_hint_speaks_the_mode_numbering(self):
+    def test_the_hint_speaks_the_flat_numbering(self):
+        # Пин переписан в v88 (решения `flat_chain` и `clarify_on_step_press`):
+        # подсказка говорит «Шаг 1» и объясняет, что первое нажатие на кнопку
+        # шага открывает раунд уточнения.
         state = stages.node_state(_decree_case(), "2.1")
-        self.assertIn("Подэтап 1.1", state["hint"])
-        self.assertIn("«Этап 1.1»", state["hint"])
+        self.assertIn("«Шаг 1»", state["hint"])
+        self.assertIn("первое нажатие откроет раунд уточнения", state["hint"])
         self.assertNotIn("2.1", state["hint"])
+        self.assertNotIn("1.1", state["hint"])
 
     def test_the_order_of_the_chain_stays_strict(self):
         # Решение `decree_node_gate` = strict: порядок v67 сохранён.
         case = _decree_case()
         blocked = stages.node_state(case, "2.2")
         self.assertFalse(blocked["can_run"])
-        self.assertIn("Сначала пройдите подэтап 1.1", blocked["hint"])
+        # Пин переписан в v88 (`flat_chain`).
+        self.assertIn("Сначала пройдите «Шаг 1»", blocked["hint"])
         case.set_work_node("2.1", answer="Постановление вынесено", done=False)
         self.assertIn("ещё не отмечен выполненным",
                       stages.node_state(case, "2.2")["hint"])
@@ -937,8 +942,9 @@ class DecreeNodeGateTests(unittest.TestCase):
     def test_the_appeal_outcome_stage_does_not_exist(self):
         state = stages.node_state(_decree_case(), "3")
         self.assertFalse(state["can_run"])
-        self.assertIn("этапа итога по обращению нет", state["hint"])
-        self.assertIn("«Дело»", state["hint"])
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`).
+        self.assertIn("шага завершения обращения нет", state["hint"])
+        self.assertIn("последний шаг цепочки — итоговое «Дело»", state["hint"])
 
     def test_the_situation_step_still_needs_the_text(self):
         case = _decree_case(chains=False)
@@ -951,7 +957,8 @@ class DecreeNodeGateTests(unittest.TestCase):
     def test_the_review_mode_still_waits_for_the_intake(self):
         state = stages.node_state(_review_case(), "2.1")
         self.assertFalse(state["can_run"])
-        self.assertEqual(state["hint"], "Сначала выполните этап 1.")
+        # Пин переписан в v88 (`flat_chain`): шаг 1 — решение по обращению.
+        self.assertEqual(state["hint"], "Сначала выполните шаг 1.")
 
     def test_the_gate_is_lifted_before_the_stage1_check(self):
         source = _func(_src("ogp_stages.py"), "node_state")
@@ -971,10 +978,12 @@ class DecreeFlowTests(unittest.TestCase):
     """«Дальнейшая логика»: цепочка → постановления → «Дело» → закрытие."""
 
     def test_the_button_walks_the_chain(self):
+        # Пин переписан в v88 (решение `flat_chain`): кнопка идёт по плоской
+        # цепочке «Шаг 1» → «Шаг 2» → «Шаг 3» → «Шаг 4» (внутри дела это узлы
+        # «2.1» … «2.4»).
         case = _decree_case()
-        self.assertEqual(stages.node_caption(case), "Этап 1.1")
-        for step, caption in ((1, "Этап 1.2"), (2, "Этап 1.3"),
-                              (3, "Этап 1.4")):
+        self.assertEqual(stages.node_caption(case), "Шаг 1")
+        for step, caption in ((1, "Шаг 2"), (2, "Шаг 3"), (3, "Шаг 4")):
             _walk(case, step)
             self.assertEqual(stages.node_caption(case), caption)
 
@@ -982,11 +991,14 @@ class DecreeFlowTests(unittest.TestCase):
         case = _decree_case()
         _walk(case, 4)
         self.assertTrue(case.dossier_due())
-        self.assertEqual(stages.node_caption(case), stages.DOSSIER_CAPTION)
-        # v87.1: «четвёртый этап» — счёт рассмотрения обращения (приём,
-        # цепочка, итог, дело). В надзорном режиме приёма нет.
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`): «Дело» —
+        # ПОСЛЕДНИЙ шаг цепочки (у постановления прокурора из четырёх шагов —
+        # «Шаг 5 — Дело»), а не отдельный «четвёртый этап».
+        self.assertEqual(stages.DOSSIER_CAPTION, "Дело")
+        self.assertEqual(stages.node_caption(case), stages.dossier_caption(case))
+        self.assertEqual(stages.node_caption(case), "Шаг 5 — Дело")
         self.assertEqual(stages.close_blocked(case),
-                         "итоговое дело не собрано (этап «Дело»)")
+                         "итоговое дело не собрано (последний шаг «Дело»)")
 
     def test_the_close_comes_after_the_dossier(self):
         case = _decree_case()
@@ -1007,60 +1019,75 @@ class DecreeFlowTests(unittest.TestCase):
         self.assertEqual(stages.node_caption(case), "Закрыть")
         self.assertEqual(stages.close_blocked(case), "")
 
-    def test_the_badge_speaks_the_mode(self):
+    def test_the_badge_speaks_the_flat_chain(self):
+        # Пин переписан в v88 (`flat_chain`): значок цепочки говорит шагами
+        # одной цепочки в обоих режимах.
         case = _decree_case(chains=False)
         self.assertEqual(stages.overall_badge(case),
-                         "цепочка постановлений не получена")
+                         "цепочка шагов не получена")
         case.apply_chains(DECREE_CHAINS)
+        # Открытый раунд шага виден в значке (`clarify_on_step_press`).
         self.assertEqual(stages.overall_badge(case),
-                         "этап 1 — постановление 1 из 4 (адаптивная цепочка)")
+                         "Шаг 1 из 4 (адаптивная цепочка) · уточнение 1-2")
         _walk(case, 4)
-        self.assertEqual(stages.overall_badge(case), "итоговое дело")
+        self.assertEqual(stages.overall_badge(case),
+                         "последний шаг: итоговое дело")
         case.set_dossier(png="p.png", html="p.html")
-        self.assertEqual(stages.overall_badge(case), "итоговое дело собрано")
+        self.assertEqual(stages.overall_badge(case),
+                         "последний шаг: итоговое дело собрано")
 
-    def test_the_close_question_counts_the_mode_steps(self):
+    def test_the_close_question_counts_the_flat_steps(self):
+        # Пин переписан в v88 (`flat_chain`): вопрос закрытия считает сквозные
+        # номера шагов — у постановления прокурора «шаги 2, 3, 4», в
+        # рассмотрении обращения невыполненный шаг 1 — «шаг 1 не выполнен».
         case = _decree_case()
         _walk(case, 1)
         self.assertEqual(stages.close_reason(case),
-                         "шаги 1.2, 1.3, 1.4 не вынесены")
+                         "шаги 2, 3, 4 не вынесены")
         self.assertEqual(stages.close_reason(_review_case()),
-                         "этап 1 не выполнен")
+                         "шаг 1 не выполнен")
 
     def test_the_clarify_layer_stays_between_the_decrees(self):
-        # Решение `decree_clarify_layer` = parity: слой уточнения живёт как в
-        # рассмотрении обращения — после документа подэтапа.
+        # Пин переписан в v88 (решения `clarify_on_step_press`,
+        # `in_next_step_round`, `flat_chain`, `no_round_limit`): раунд живёт
+        # ПЕРЕД постановлением шага и переходит на следующий шаг, когда
+        # документ вынесен; метка раунда — плоская («1-2», «2-2»).
         case = _decree_case()
-        case.apply_clarify_answer("2.1", CLARIFY_ANSWER)
-        case.set_work_node("2.1", answer="Постановление вынесено", done=True)
         self.assertEqual(stages.clarify_target(case), "2.1")
-        # Подпись показывает номер ПРЕДСТОЯЩЕГО раунда: документ подэтапа —
-        # «1.1-1», первый раунд вопросов — «1.1-2», следующий — «1.1-3».
         self.assertEqual(stages.clarify_caption(case),
-                         "Этап 1.1-3 (уточнение)")
-        hint = stages.clarify_hint(case)
-        self.assertIn("Раунд 1.1-3", hint)
-        self.assertIn("цепочки постановлений продолжится как в прежней версии",
-                      hint)
-
-        fresh = _decree_case()
-        fresh.set_work_node("2.1", answer="Постановление вынесено", done=True)
-        self.assertEqual(stages.clarify_caption(fresh),
-                         "Этап 1.1-2 (уточнение)")
-        self.assertIn("по подэтапа 1.1", stages.clarify_hint(fresh))
+                         "Шаг 1 — уточнение (раунд 1-2)")
+        case.apply_clarify_answer("2.1", CLARIFY_ANSWER)
+        # Раунд 2 того же шага: «1-3» (лимит снят).
+        self.assertEqual(stages.clarify_caption(case),
+                         "Шаг 1 — уточнение (раунд 1-3)")
+        self.assertIn("Раунд 1-3", stages.clarify_hint(case))
+        self.assertIn("цепочки шагов продолжится по имеющимся сведениям",
+                      stages.clarify_hint(case))
+        # Документ шага вынесен — раунд перешёл на следующий шаг.
+        case.set_work_node("2.1", answer="Постановление вынесено", done=True)
+        self.assertEqual(stages.clarify_target(case), "2.2")
+        self.assertEqual(stages.clarify_caption(case),
+                         "Шаг 2 — уточнение (раунд 2-2)")
 
         review = _review_case()
         review.outcome = stages.STATE_ACCEPT
+        # Раунд шага 2 открывается после ответа ИИ по шагу 1 (решение по
+        # обращению): без него цепочка шагов ещё не идёт.
+        review.set_work_node("1", answer="===ПРОВЕРКА ОБРАЩЕНИЯ===\n"
+                                         "Состояние: Принято", done=True)
+        self.assertEqual(stages.clarify_caption(review),
+                         "Шаг 2 — уточнение (раунд 2-2)")
         review.set_work_node("2.1", answer="Постановление вынесено", done=True)
         self.assertEqual(stages.clarify_caption(review),
-                         "Этап 2.1-2 (уточнение)")
-        self.assertIn("этапа 2 продолжится как в прежней версии",
+                         "Шаг 3 — уточнение (раунд 3-2)")
+        self.assertIn("цепочки шагов продолжится по имеющимся сведениям",
                       stages.clarify_hint(review))
 
     def test_the_review_flow_is_untouched(self):
         case = _review_case()
         case.outcome = stages.STATE_ACCEPT
-        self.assertEqual(stages.node_caption(case), "Этап 2.1")
+        # Пин переписан в v88 (`flat_chain`): узел «2.1» — «Шаг 2».
+        self.assertEqual(stages.node_caption(case), "Шаг 2")
         # v87 (`plain_close`): «Закрыть» — одним словом в обоих режимах.
         self.assertEqual(stages.close_caption(case), "Закрыть")
 
@@ -1075,34 +1102,44 @@ class DecreeCaseMemoryTests(unittest.TestCase):
         self.assertNotIn("ОБРАЩЕНИЕ (текст целиком", block)
 
     def test_the_numbering_is_explained_to_the_ai(self):
+        # Пин переписан в v88 (решение `flat_chain`): ИИ объясняются сквозные
+        # НОМЕРА ШАГОВ одной цепочки — «Шаг 1», «Шаг 2», … — в обоих режимах.
         block = stages.context_block(_decree_case(), "2.1")
-        self.assertIn("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ — как в окне «Постановление "
-                      "Прокурора»", block)
+        self.assertIn("НОМЕРА ШАГОВ В ЭТОЙ ЗАЯВКЕ — сквозные, как в окне "
+                      "«Постановление Прокурора»", block)
         # v87.1 (работа над ошибками): прежнее «первая строка заявки
         # остаётся в служебной нумерации клиента» устарело с v87 — первая
         # строка надзорной заявки печатается в нумерации окна («ЗАЯВКА НА
         # ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ»), а метки раундов
         # уточнения — «1.1-2», а не «2.1-2».
-        self.assertIn("Первая строка заявки, метки раундов уточнения и номера "
-                      "подэтапов — в этой же нумерации окна", block)
+        self.assertIn("Первая строка заявки, метки раундов уточнения и "
+                      "названия постановлений — в этой же нумерации шагов",
+                      block)
         self.assertNotIn("остаётся в служебной нумерации клиента", block)
+        self.assertNotIn("НОМЕРА ЭТАПОВ", block)
 
     def test_the_chain_variants_are_printed(self):
+        # Пин переписан в v88 (`flat_chain`, `keep_chain_variants`): варианты
+        # цепочки с буквами остались, а раздел один на оба режима — «ВАРИАНТЫ
+        # ЦЕПОЧКИ ШАГОВ».
         block = stages.context_block(_decree_case(), "2.1")
-        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1):",
-                      block)
+        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ШАГОВ:", block)
         self.assertIn("Адаптивный вариант", block)
         self.assertNotIn("ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2", block)
+        self.assertNotIn("ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ", block)
 
     def test_the_previous_decrees_reach_the_ai(self):
         case = _decree_case()
         _walk(case, 2)
         block = stages.context_block(case, "2.3")
-        self.assertIn("ПОДЭТАП 1.1 — О возбуждении уголовного дела "
-                      "(выполнен)", block)
+        # Пин переписан в v88 (`flat_chain`): пройденные постановления
+        # печатаются шагами — «ШАГ 1 — О возбуждении уголовного дела
+        # (выполнен)» (у постановления прокурора узел «2.1» — это «Шаг 1»).
+        self.assertIn("ШАГ 1 — О возбуждении уголовного дела (выполнен)", block)
         self.assertIn("Постановление подэтапа 1 вынесено", block)
         self.assertIn("Что стало известно: Стало известно по подэтапу 2", block)
-        self.assertNotIn("ПОДЭТАП 2.1", block)
+        self.assertNotIn("ПОДЭТАП 1.1", block)
+        self.assertNotIn("ШАГ 3 — О вызове на допрос (выполнен)", block)
 
     def test_the_answers_about_the_situation_reach_the_ai(self):
         # Раунд полноты описания (v81) живёт в узле «1» — прежде он не попадал
@@ -1114,7 +1151,10 @@ class DecreeCaseMemoryTests(unittest.TestCase):
                                        {"n": 2, "text": "заявитель и адвокат"}],
                                  known="Отказ был грубым")
         block = stages.context_block(case, "2.1")
-        self.assertIn("УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ (вопрос — ответ):", block)
+        # Пин переписан в v88 (пункт 5 блока промта 1.53): раздел ответов
+        # прокурора называется «(вопрос — ответ прокурора)».
+        self.assertIn("УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ (вопрос — ответ прокурора):",
+                      block)
         self.assertIn("07.12.2026 16:00, Мишн-Роу", block)
         self.assertIn("заявитель и адвокат", block)
         self.assertIn("Отказ был грубым", block)
@@ -1131,9 +1171,12 @@ class DecreeCaseMemoryTests(unittest.TestCase):
         block = stages.context_block(case, "2.2")
         self.assertIn("ОБРАЩЕНИЕ (текст целиком — во вложении «Обращение.txt»):",
                       block)
-        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ЭТАПА 2:", block)
-        self.assertIn("ПОДЭТАП 2.1 — О возбуждении уголовного дела", block)
-        self.assertNotIn("НОМЕРА ЭТАПОВ В ЭТОЙ ЗАЯВКЕ", block)
+        # Пин переписан в v88 (`flat_chain`): тот же раздел «ВАРИАНТЫ ЦЕПОЧКИ
+        # ШАГОВ», а пройденный узел «2.1» рассмотрения обращения — «ШАГ 2»
+        # (шаг 1 — решение по обращению).
+        self.assertIn("ВАРИАНТЫ ЦЕПОЧКИ ШАГОВ:", block)
+        self.assertIn("ШАГ 2 — О возбуждении уголовного дела", block)
+        self.assertNotIn("НОМЕРА ШАГОВ В ЭТОЙ ЗАЯВКЕ", block)
 
 
 class DecreeRequestWordingTests(unittest.TestCase):
@@ -1144,13 +1187,15 @@ class DecreeRequestWordingTests(unittest.TestCase):
         # v87 (`supervision_preamble`, `request_name_mode_number`): надзорный
         # режим — не обращение, поэтому в шапке заявки нет слов «по обращению»,
         # а этап напечатан в нумерации окна («1.1», а не служебной «2.1»).
+        # Пин переписан в v88 (`flat_chain`): шапка заявки несёт сквозной
+        # номер шага — «(ШАГ 1)» у постановления прокурора.
         self.assertEqual(
             gcase.node_document_request(case, "2.1", "Jonathan Raine")
             .splitlines()[0],
-            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ")
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (ШАГ 1) — ДОКУМЕНТ")
         self.assertTrue(gcase.clarify_request(case, "2.1").splitlines()[0]
-                        .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ "
-                                    "ПРОКУРОРА (этап 1.1"))
+                        .startswith("ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 1 — ВОПРОСЫ "
+                                    "ПРОКУРОРУ (раунд 1-2"))
         # v87.1 (работа над ошибками): решение `decree_wording` в части
         # «первая строка заявки остаётся дословно прежней» отменено и для
         # адаптации с калибровкой — шапка говорит в нумерации окна, как и тело
@@ -1159,61 +1204,70 @@ class DecreeRequestWordingTests(unittest.TestCase):
         # разбор клиента и они заданы промтом.
         self.assertEqual(
             gcase.adaptive_request(case).splitlines()[0],
-            "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
-            "(Этап 1, адаптивный вариант)")
+            "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ШАГОВ (адаптивный вариант)")
         self.assertEqual(
             gcase.reorder_request(case).splitlines()[0],
-            "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1)")
+            "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ")
         self.assertIn("===ПЛАН ЭТАПА 2===", gcase.adaptive_request(case))
 
-    def test_the_document_task_uses_the_mode_numbering(self):
+    def test_the_document_task_uses_the_flat_numbering(self):
         text = gcase.node_document_request(_decree_case(), "2.2", "J. Raine")
-        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 1.2 из 4 — "
+        # Пин переписан в v88 (`flat_chain`): задача говорит «шаг N цепочки из
+        # M шагов», а строки порядка — «Шаг 1) …», «Шаг 2) …».
+        self.assertIn("ЗАДАЧА: вынеси постановление шаг 2 цепочки из 4 шагов — "
                       "«Об истребовании видеофиксации».", text)
-        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: 1.1) О возбуждении уголовного дела; "
-                      "1.2) Об истребовании видеофиксации", text)
-        self.assertNotIn("подэтапу 2.2 из", text)
+        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: Шаг 1) О возбуждении уголовного дела; "
+                      "Шаг 2) Об истребовании видеофиксации", text)
+        self.assertNotIn("подэтапу", text)
 
     def test_the_document_task_does_not_mention_the_appeal(self):
         case = _decree_case()
         _walk(case, 1)
         text = gcase.node_document_request(case, "2.2", "J. Raine")
-        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: 1.1) О возбуждении уголовного "
+        # Пин переписан в v88 (`flat_chain`).
+        self.assertIn("УЖЕ ВЫНЕСЕНО ПО ДЕЛУ: Шаг 1) О возбуждении уголовного "
                       "дела", text)
         self.assertIn("не подменяй его иным постановлением или итоговым "
                       "решением по делу", text)
+        # Пин переписан в v88 (`flat_chain`): служебный блок — «цепочки шагов».
         self.assertIn("Служебные блоки (проверки ситуации, цепочки "
-                      "постановлений, рекомендации прокурору)", text)
+                      "шагов, рекомендации прокурору)", text)
         self.assertNotIn("итоговым решением по обращению", text)
 
     def test_the_clarify_request_speaks_the_mode(self):
         text = gcase.clarify_request(_decree_case(), "2.1", "J. Raine")
-        self.assertIn("постановление подэтапа 1.1 из 4", text)
-        self.assertIn("дальнейший порядок цепочки постановлений по существу",
-                      text)
+        # Пин переписан в v88 (`flat_chain`, пункт 4 блока промта 1.53):
+        # раунд говорит о шаге цепочки, а служебный блок — о проверке
+        # ситуации (язык режима сохранён).
+        self.assertIn("Шаг 1 — «О возбуждении уголовного дела»", text)
+        self.assertIn("дальнейший порядок цепочки шагов", text)
         self.assertIn("служебного блока проверки ситуации", text)
         self.assertNotIn("порядок этапа 2.", text)
 
     def test_the_chain_requests_speak_the_mode(self):
+        # Пин переписан в v88 (`flat_chain`): порядок один на оба режима.
         adapt = gcase.adaptive_request(_decree_case(), "J. Raine")
-        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
-                      "(вариант", adapt)
+        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ШАГОВ (вариант", adapt)
         self.assertIn("итоговое дело подстрой под новый порядок", adapt)
-        self.assertIn("блоком плана цепочки постановлений по существу", adapt)
+        self.assertIn("блоком плана цепочки шагов", adapt)
         order = gcase.reorder_request(_decree_case(), "J. Raine")
         self.assertIn("подстрой под него итоговое дело", order)
 
-    def test_the_review_requests_are_untouched(self):
+    def test_the_review_requests_speak_the_flat_chain(self):
+        # Пин переписан в v88 (`flat_chain`): в рассмотрении обращения узел
+        # «2.2» — это «Шаг 3» (шаг 1 — решение по обращению), а язык режима
+        # сохранён там, где он и был: «итоговым решением по обращению».
         case = _review_case()
         case.outcome = stages.STATE_ACCEPT
         text = gcase.node_document_request(case, "2.2", "J. Raine")
-        self.assertIn("ЗАДАЧА: вынеси постановление по подэтапу 2.2 из 4", text)
-        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: 2.1) О возбуждении уголовного дела",
+        self.assertIn("ЗАДАЧА: вынеси постановление шаг 3 цепочки из 4 шагов",
+                      text)
+        self.assertIn("ОСТАЛОСЬ ПО ПЛАНУ: Шаг 2) О возбуждении уголовного дела",
                       text)
         self.assertIn("итоговым решением по обращению", text)
-        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЭТАПА 2 (вариант",
+        self.assertIn("ТЕКУЩИЙ ПОРЯДОК ЦЕПОЧКИ ШАГОВ (вариант",
                       gcase.adaptive_request(case))
-        self.assertIn("подстрой под него итог этапа 3",
+        self.assertIn("подстрой под него итоговое дело",
                       gcase.reorder_request(case))
 
 
@@ -1278,22 +1332,35 @@ class DecreeUiWordingTests(unittest.TestCase):
     def test_the_chain_hint_does_not_promise_an_appeal(self):
         body = _method(UI, DIALOG, "_chain_hint_text")
         decree = 'return ("Прокурор сам описал ситуацию'
-        appeal = 'return "Нажмите «Этап 1» — ИИ решит судьбу обращения."'
+        # Пин переписан в v88 (`flat_chain`): подпись первого шага даёт
+        # `ogp_stages.first_caption`, а не жёсткое «Этап 1».
+        appeal = ('return (f"Нажмите «{ogp_stages.first_caption(case)}» — ИИ '
+                  'решит "')
         self.assertIn(decree, body)
         self.assertIn(appeal, body)
         # Надзорная ветка стоит раньше — прежняя строка до неё не доходит.
         self.assertLess(body.index(decree), body.index(appeal))
-        self.assertIn("цепочка идёт по существу, обращение не подаётся", body)
+        self.assertIn("цепочка шагов идёт по существу, обращение не подаётся",
+                      body)
 
-    def test_the_facts_window_lists_the_mode_steps(self):
+    def test_the_facts_window_lists_the_flat_steps(self):
+        # Пин переписан в v88 (`flat_chain`): окно «Обстоятельства» печатает ту
+        # же плоскую цепочку шагов, что и вкладка цепочки (`chain_rows`);
+        # запасной путь без цепочки называет описание ситуации в надзорном
+        # режиме и «Шаг 1 — …» в рассмотрении обращения.
         body = _method(UI, DIALOG, "_facts_node_rows")
-        self.assertIn("Проверка ситуации", body)
-        self.assertIn("modes.node_display(self.mode", body)
-        self.assertIn("not decree and state", body)
+        self.assertIn("ogp_stages.chain_rows(case)", body)
+        self.assertIn("steps.SITUATION_WORD", body)
+        self.assertIn("steps.caption_of(1)", body)
+        self.assertNotIn("modes.node_display(self.mode", body)
 
-    def test_the_pending_send_title_uses_the_mode_numbering(self):
+    def test_the_pending_send_title_uses_the_flat_numbering(self):
+        # Пин переписан в v88 (`flat_chain`): подпись записи отложенной
+        # отправки — «Шаг N» сквозной нумерации окна.
         body = _method(UI, DIALOG, "_send_node_document")
-        self.assertIn('f"Этап {modes.node_display(self.mode, kind)}"', body)
+        self.assertIn("title = steps.caption_by_case(self.case, kind) or kind",
+                      body)
+        self.assertNotIn("modes.node_display(self.mode, kind)", body)
 
     def test_the_close_button_speaks_the_mode(self):
         source = _src("ogp_stages.py")
@@ -1326,7 +1393,9 @@ class DecreeUiWordingTests(unittest.TestCase):
         self.assertNotIn("_decree_auto_first_document", _src("main.py"))
         body = _method("main.py", "MainWindow", "_apply_gov_gap")
         self.assertIn("gov.gap.first_step_ready", body)
-        self.assertIn("нажмите «Этап", body)
+        # Пин переписан в v88 (`flat_chain`): статус зовёт нажать «Шаг 1».
+        self.assertIn("нажмите «{shown}»", body)
+        self.assertIn("gsteps.caption_by_case(case, kind)", body)
 
 
 class SupplementTests(unittest.TestCase):

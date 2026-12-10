@@ -345,15 +345,18 @@ class V63CloseCaseTests(unittest.TestCase):
     def test_close_reason_lists_unfinished_steps(self):
         case = gc.GovCase(number="7")
         case.appeal_raw = "текст"
-        self.assertIn("этап 1 не выполнен", ogp_stages.close_reason(case))
+        # Пин переписан в v88 (`flat_chain`): вопрос закрытия считает шаги
+        # плоской цепочки.
+        self.assertIn("шаг 1 не выполнен", ogp_stages.close_reason(case))
         case.set_outcome("accept")
         case.apply_chains([{"letter": "A", "title": "Цепочка A", "why": "",
                             "steps": [{"n": 1, "kind": "measure", "title": "Запрос"},
                                       {"n": 2, "kind": "measure", "title": "Проверка"}]}])
-        self.assertIn("2.1", ogp_stages.close_reason(case))
+        self.assertEqual(ogp_stages.close_reason(case),
+                         "шаги 2, 3 не вынесены")
         case.set_work_node("2.1", answer="ПОСТАНОВИЛ: истребовать документы")
-        self.assertIn("2.2", ogp_stages.close_reason(case))
-        self.assertNotIn("2.1,", ogp_stages.close_reason(case))
+        self.assertEqual(ogp_stages.close_reason(case), "шаг 3 не вынесен")
+        self.assertNotIn("2, 3", ogp_stages.close_reason(case))
         case.set_work_node("2.2", answer="ПОСТАНОВИЛ: истребовать сведения")
         self.assertEqual(ogp_stages.close_reason(case), "")
 

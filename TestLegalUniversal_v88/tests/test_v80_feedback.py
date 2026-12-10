@@ -455,13 +455,18 @@ class OutputCleanupTests(unittest.TestCase):
         self.assertIn("self.plan_list.setWordWrap(True)", body)
         self.assertIn("self.plan_list.setUniformItemSizes(False)", body)
 
-    def test_save_captions_wrap_and_follow_the_mode_numbering(self):
+    def test_save_captions_wrap_and_follow_the_window_numbering(self):
         source = _src(UI)
         body = _method(source, "_build_chain_tab")
         self.assertEqual(body.count("setWordWrap(True)") >= 3, True)
         self.assertIn("self._node_caption(", body)
         caption = _method(source, "_node_caption")
-        self.assertIn("modes.node_display(self.mode, node)", caption)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): подпись
+        # кнопки «Сформировать» больше не собирается из нумерации режима
+        # (`modes.node_display`), её считает `gov_steps` по плоской цепочке —
+        # «Сформировать постановление для Шага N» в обоих режимах.
+        self.assertIn("ogp_stages.save_caption_for(self.case, node)", caption)
+        self.assertNotIn("modes.node_display(self.mode, node)", caption)
 
     def test_decree_hint_leads_to_the_dossier_not_stage_three(self):
         hint = _method(_src(UI), "_step_hint_text")

@@ -417,7 +417,8 @@ class RequestModeWordingTests(unittest.TestCase):
     def test_the_review_request_is_the_appeal_check(self):
         first = gcase.intake_request(_case("review"), PROSECUTOR,
                                      "review").splitlines()[0]
-        self.assertEqual(first, "ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)")
+        # Пин переписан в v88 (`flat_chain`): решение по обращению — «Шаг 1».
+        self.assertEqual(first, "ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (ШАГ 1)")
 
     def test_the_decree_request_is_the_situation_check(self):
         first = gcase.intake_request(_case("decree"), PROSECUTOR,
@@ -445,48 +446,49 @@ class RequestModeWordingTests(unittest.TestCase):
         self.assertIn(f"В отношении: {SUBJECT} ({SUBJECT_DEPT}, "
                       f"ОПЗ № {SUBJECT_ID})", decree)
         self.assertNotIn("Заявитель:", decree)
-        self.assertIn("ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1):",
-                      decree)
+        # Пин переписан в v88 (`flat_chain`): порядок цепочки шагов — один
+        # раздел на оба режима, а строки порядка несут сквозные номера шагов.
+        self.assertIn("ПОРЯДОК ЦЕПОЧКИ ШАГОВ:", decree)
+        self.assertIn("Шаг 1) О возбуждении уголовного дела", decree)
         self.assertNotIn("ПОРЯДОК ЭТАПА 2:", decree)
         review = dossier.dossier_request(_answered("review"), PROSECUTOR,
                                          "DJA-1", mode="review")
         self.assertIn("Заявитель: Levi Killas", review)
-        self.assertIn("ПОРЯДОК ЭТАПА 2:", review)
+        self.assertIn("ПОРЯДОК ЦЕПОЧКИ ШАГОВ:", review)
+        self.assertIn("Шаг 2) О возбуждении уголовного дела", review)
 
-    def test_the_adaptive_reason_names_the_mode_order(self):
-        case = _answered("decree")
-        reason = stages.adaptive_reason(case)
-        self.assertIn("ещё не учтены в порядке цепочки постановлений по "
-                      "существу", reason)
-        self.assertNotIn("в порядке этапа 2", reason)
-        review = stages.adaptive_reason(_answered("review"))
-        self.assertIn("ещё не учтены в порядке этапа 2", review)
+    def test_the_adaptive_reason_names_the_chain_of_steps(self):
+        # Пин переписан в v88 (`flat_chain`): порядок один на оба режима —
+        # цепочка шагов.
+        for mode in ("decree", "review"):
+            reason = stages.adaptive_reason(_answered(mode))
+            self.assertIn("ещё не учтены в порядке цепочки шагов", reason)
+            self.assertNotIn("в порядке этапа 2", reason)
+            self.assertNotIn("цепочки постановлений по существу", reason)
 
-    def test_the_close_reason_counts_the_mode_stages(self):
-        # «четвёртый этап» — счёт рассмотрения обращения (приём, цепочка,
-        # итог, дело); в надзорном режиме приёма нет.
+    def test_the_close_reason_counts_the_flat_steps(self):
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`): «Дело» —
+        # ПОСЛЕДНИЙ шаг цепочки в обоих режимах, а в рассмотрении обращения
+        # перед ним идёт предпоследний шаг — завершение обращения.
         self.assertEqual(stages.close_blocked(_answered("decree")),
-                         "итоговое дело не собрано (этап «Дело»)")
-        self.assertEqual(stages.close_blocked(_answered("review")),
-                         "этап 3 не пройден — итоговое дело не собрано")
+                         "итоговое дело не собрано (последний шаг «Дело»)")
+        self.assertEqual(
+            stages.close_blocked(_answered("review")),
+            "предпоследний шаг (завершение обращения) не пройден — "
+            "итоговое дело не собрано")
 
-    def test_the_chain_request_headers_use_the_window_numbering(self):
-        case = _answered("decree")
-        self.assertEqual(
-            gcase.adaptive_request(case, PROSECUTOR).splitlines()[0],
-            "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ "
-            "(Этап 1, адаптивный вариант)")
-        self.assertEqual(
-            gcase.reorder_request(case, PROSECUTOR).splitlines()[0],
-            "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1)")
-        review = _answered("review")
-        self.assertEqual(gcase.adaptive_request(review, PROSECUTOR)
-                         .splitlines()[0],
-                         "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ЭТАПА 2 (адаптивный "
-                         "вариант)")
-        self.assertEqual(gcase.reorder_request(review, PROSECUTOR)
-                         .splitlines()[0],
-                         "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ЭТАПА 2")
+    def test_the_chain_request_headers_are_one_for_both_modes(self):
+        # Пин переписан в v88 (`flat_chain`, `keep_chain_variants`): одна
+        # цепочка шагов — одна шапка адаптации и калибровки на оба режима, а
+        # варианты цепочки с буквами остались.
+        for mode in ("decree", "review"):
+            case = _answered(mode)
+            self.assertEqual(
+                gcase.adaptive_request(case, PROSECUTOR).splitlines()[0],
+                "ЗАЯВКА НА АДАПТАЦИЮ ЦЕПОЧКИ ШАГОВ (адаптивный вариант)")
+            self.assertEqual(
+                gcase.reorder_request(case, PROSECUTOR).splitlines()[0],
+                "ЗАЯВКА НА КАЛИБРОВКУ ЦЕПОЧКИ ШАГОВ")
 
     def test_the_service_markers_stay_verbatim(self):
         # Маркеры ответа читает разбор клиента: они не перенумеровываются.
@@ -499,9 +501,14 @@ class RequestModeWordingTests(unittest.TestCase):
     def test_the_numbering_note_is_not_contradictory(self):
         # Прежнее «первая строка заявки остаётся в служебной нумерации
         # клиента» противоречило первой строке надзорной заявки («этап 1.1»).
+        # Пин переписан в v88 (`flat_chain`): ИИ объясняются сквозные номера
+        # шагов, а служебная нумерация клиента («2.1») в заявке не печатается.
         block = stages.context_block(_answered("decree"), "2.2")
-        self.assertIn("Первая строка заявки, метки раундов уточнения и номера "
-                      "подэтапов — в этой же нумерации окна", block)
+        self.assertIn("НОМЕРА ШАГОВ В ЭТОЙ ЗАЯВКЕ — сквозные, как в окне "
+                      "«Постановление Прокурора»", block)
+        self.assertIn("Первая строка заявки, метки раундов уточнения и "
+                      "названия постановлений — в этой же нумерации шагов",
+                      block)
         self.assertNotIn("остаётся в служебной нумерации клиента", block)
 
 
@@ -519,35 +526,52 @@ class RoundLabelTests(unittest.TestCase):
         self.assertEqual(gmodes.shown_round_label("", "decree"), "")
 
     def test_both_helpers_delegate_to_the_one_rule(self):
-        case = _answered("decree")
-        self.assertEqual(stages.shown_clarify_label(case, "2.1-2"), "1.1-2")
-        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "decree"), "1.1-2")
+        # Пин переписан в v88 (`flat_chain`, `one_round_before_and_after`):
+        # единое правило метки раунда живёт в `gov_steps.shown_round_label`, и
+        # метка плоская — служебная «2.1-2» печатается как «1-2» у
+        # постановления прокурора и как «2-2» в рассмотрении обращения.
+        decree = _answered("decree")
+        self.assertEqual(stages.shown_clarify_label(decree, "2.1-2"), "1-2")
+        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "decree", 3), "1-2")
+        review = _answered("review")
+        self.assertEqual(stages.shown_clarify_label(review, "2.1-2"), "2-2")
         for filename, name in (("ogp_stages.py", "shown_clarify_label"),
                                ("gov_case.py", "clarify_shown_label")):
-            self.assertIn("modes.shown_round_label",
+            self.assertIn("steps.shown_round_label",
                           _code(_func(filename, name)))
 
-    def test_the_memory_section_uses_the_window_label(self):
+    def test_the_memory_section_uses_the_flat_label(self):
+        # Пин переписан в v88 (пункт 5 блока промта 1.53, `flat_chain`):
+        # раздел памяти дела — «УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора)», а
+        # строка раунда несёт сквозной номер шага и плоскую метку.
         summary = stages.clarify_summary(_answered("decree"), "2.1")
-        self.assertIn("УТОЧНЕНИЯ ПОДЭТАПА 1.1 (вопрос — ответ):", summary)
-        self.assertIn("раунд 1 · 1.1-2", summary)
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):", summary)
+        self.assertIn("уточнение шага 1 · раунд 1 · 1-2", summary)
         self.assertNotIn("2.1-2", summary)
         review = stages.clarify_summary(_answered("review"), "2.1")
-        self.assertIn("УТОЧНЕНИЯ ПОДЭТАПА 2.1 (вопрос — ответ):", review)
-        self.assertIn("раунд 1 · 2.1-2", review)
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):", review)
+        self.assertIn("уточнение шага 2 · раунд 1 · 2-2", review)
+        # Шапка раздела печатается один раз на всю память дела.
+        lines = stages.clarify_context_lines(_answered("review"))
+        self.assertEqual(sum(1 for line in lines
+                             if line.startswith("УТОЧНЕНИЯ ШАГОВ")), 1)
 
     def test_the_service_answer_lines_use_the_window_label(self):
         # Раунд узла «1» (проверка ситуации / приём) идёт первым, поэтому
         # строку подэтапа ищем по её содержанию.
+        # Пин переписан в v88 (пункт 5 блока промта 1.53): строка несёт
+        # сквозной номер шага и плоскую метку раунда — «уточнение шага 1,
+        # раунд 1-2» у постановления прокурора и «шага 2, раунд 2-2» в
+        # рассмотрении обращения.
         lines = _answered("decree").prosecutor_answer_lines()
         node_line = [line for line in lines if "Адвокат" in line]
-        self.assertEqual(node_line, ["Ответ прокурора (уточнение 1.1-2, "
-                                    "вопрос 1): Адвокат"])
+        self.assertEqual(node_line, ["Ответ прокурора (уточнение шага 1, "
+                                    "раунд 1-2, вопрос 1): Адвокат"])
         self.assertTrue(any(f"вопрос 2): Да, {ROUND_LINK}" in line
                             for line in lines), lines)
         review = _answered("review").prosecutor_answer_lines()
-        self.assertTrue(any("(уточнение 2.1-2, вопрос 1): Адвокат" in line
-                            for line in review), review)
+        self.assertTrue(any("(уточнение шага 2, раунд 2-2, вопрос 1): Адвокат"
+                            in line for line in review), review)
 
     def test_the_storage_keeps_the_service_node(self):
         # Узел хранится служебным («2.1») — дела прежних выпусков читаются без
@@ -555,29 +579,34 @@ class RoundLabelTests(unittest.TestCase):
         rows = _answered("decree").prosecutor_answer_rows()
         node_rows = [row for row in rows if row["node"] == "2.1"]
         self.assertTrue(node_rows)
-        self.assertEqual({row["label"] for row in node_rows}, {"1.1-2"})
+        # Пин переписан в v88 (`flat_chain`): метка печатается плоской.
+        self.assertEqual({row["label"] for row in node_rows}, {"1-2"})
 
     def test_the_link_context_uses_the_window_label(self):
         rows = dossier.clarify_answer_link_rows(_answered("decree"))
         link, context = rows[0]
         self.assertEqual(link, ROUND_LINK)
-        self.assertIn("Уточнение 1.1-2: Есть ли видеозапись?", context)
+        # Пин переписан в v88 (`flat_chain`): метка раунда в строке ссылки —
+        # плоская.
+        self.assertIn("Уточнение 1-2: Есть ли видеозапись?", context)
 
-    def test_the_window_captions_use_the_window_label(self):
-        # Подписи окна «Уточнение» и статус main.py — в нумерации режима.
+    def test_the_window_captions_use_the_flat_label(self):
+        # Пин переписан в v88 (`flat_chain`): подписи окна «Уточнение» и статус
+        # main.py говорят номером шага плоской цепочки — ни «подэтапа», ни
+        # нумерации режима.
         ui = _src("postanovlenie_prokuror_ui.py")
         self.assertNotIn('f"подэтап {kind}"', ui)
-        self.assertIn('where = f"подэтап '
-                      '{ogp_stages.shown_kind(self.case, kind)}"', ui)
+        self.assertNotIn("подэтап {ogp_stages.shown_kind", ui)
+        self.assertIn("where = (ogp_stages.shown_kind(self.case, kind)", ui)
         self.assertIn("ogp_stages.clarify_caption(self.case)", ui)
         self.assertIn("round_label = (ogp_stages.shown_clarify_label(", ui)
-        self.assertIn("ogp_stages.save_caption(\n                "
-                      "modes.node_display(self.mode,", ui)
+        # Подпись «Сформировать» считает `gov_steps` по делу.
+        self.assertIn("ogp_stages.save_caption_for(self.case, node)", ui)
         state = _code(_func("ogp_stages.py", "node_state"))
-        self.assertIn("save_caption(shown_kind(case,", state)
+        self.assertIn("save_caption_for(case, _norm_kind(etap, step))", state)
         self.assertIn("shown_clarify_label(\n                case, "
                       "clarify_label(case,", state)
-        self.assertIn("gmodes.shown_round_label(row.get('label'), case.mode)",
+        self.assertIn("gsteps.shown_round_label(row.get('label'), case.mode",
                       _src("main.py"))
 
 
@@ -593,14 +622,23 @@ class BothModesSameRoundsTests(unittest.TestCase):
             case = _case(mode)
             case.intake_fields = {}
             with self.subTest(mode=mode):
+        # Пин переписан в v88 (решения пользователя `flat_chain`,
+        # `ai_names_first_step_decree`, `one_round_before_and_after`):
+        # раунды те же в обоих режимах, а подписи — сквозные номера
+        # шагов одной цепочки.
                 self.assertTrue(gcase.missing_requisites(case, mode))
-                self.assertEqual(gcase.intake_clarify_label(case, mode),
-                                 "Этап 1-Уточнение")
+                label = ("Описание ситуации-Уточнение" if mode == "decree"
+                         else "Шаг 1-Уточнение")
+                self.assertEqual(gcase.intake_clarify_label(case, mode), label)
                 self.assertEqual(gcase.intake_clarify_request_name(case, mode),
-                                 "Этап 1-Уточнение.txt")
+                                 label + ".txt")
                 text = gcase.intake_clarify_request(case, mode, PROSECUTOR)
                 self.assertIn("ЧЕГО НЕ ХВАТАЕТ", text)
-                self.assertIn("ЗАЯВКА НА ЭТАП 1-УТОЧНЕНИЕ", text)
+                self.assertIn("ЗАЯВКА НА УТОЧНЕНИЕ "
+                              + ("ОПИСАНИЯ СИТУАЦИИ" if mode == "decree"
+                                 else "ШАГА 1")
+                              + " — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ "
+                                "ПОСТАНОВЛЕНИЕМ", text)
 
     def test_the_missing_requisites_are_the_ones_of_the_mode(self):
         review = _case("review")
@@ -616,26 +654,35 @@ class BothModesSameRoundsTests(unittest.TestCase):
         self.assertNotIn("дата обращения", decree_words)
 
     def test_the_clarify_round_of_a_node_exists_in_both_modes(self):
+        # Пин переписан в v88 (`clarify_on_step_press`, `in_next_step_round`):
+        # раунд шага открыт ДО его постановления, поэтому у пройденных шагов
+        # фикстуры («2.1», «2.2») раунд закрыт, а открыт раунд следующего шага
+        # «2.3» — в обоих режимах.
         for mode in ("review", "decree"):
             case = _answered(mode)
             with self.subTest(mode=mode):
-                self.assertTrue(stages.clarify_ready(case, "2.1"))
                 self.assertEqual(len(stages.clarify_rounds(case, "2.1")), 1)
-                text = gcase.clarify_request(case, "2.1", PROSECUTOR)
+                self.assertFalse(stages.clarify_ready(case, "2.1"))
+                self.assertTrue(stages.clarify_ready(case, "2.3"))
+                self.assertEqual(stages.clarify_target(case), "2.3")
+                text = gcase.clarify_request(case, "2.3", PROSECUTOR)
                 self.assertIn("ВОПРОСЫ ПРОКУРОРУ", text)
-                self.assertIn("УТОЧНЕНИЯ", text)
+                self.assertIn("УТОЧНЕНИЯ ШАГОВ", text)
 
-    def test_the_round_names_follow_the_mode_numbering(self):
-        self.assertEqual(gcase.clarify_request_name("2.1", 1, "decree"),
-                         "Уточнение 1.1-3.txt")
-        self.assertEqual(gcase.clarify_request_name("2.1", 1, "review"),
-                         "Уточнение 2.1-3.txt")
-        # Подэтап 1.1 в деле fixture пройден, поэтому следующий раунд — по
-        # подэтапу 1.2 (в рассмотрении обращения — 2.2).
+    def test_the_round_names_follow_the_flat_numbering(self):
+        # Пин переписан в v88 (`flat_chain`): метка раунда — плоская, а размер
+        # цепочки обязателен (без него служебные узлы номера не получают).
+        self.assertEqual(gcase.clarify_request_name("2.1", 1, "decree", 3),
+                         "Уточнение 1-3.txt")
+        self.assertEqual(gcase.clarify_request_name("2.1", 1, "review", 3),
+                         "Уточнение 2-3.txt")
+        # Шаги 1 и 2 фикстуры пройдены, поэтому открыт раунд следующего шага:
+        # у постановления прокурора это «Шаг 3», в рассмотрении обращения —
+        # «Шаг 4» (шаг 1 — решение по обращению).
         self.assertEqual(stages.clarify_caption(_answered("decree")),
-                         "Этап 1.2-2 (уточнение)")
+                         "Шаг 3 — уточнение (раунд 3-2)")
         self.assertEqual(stages.clarify_caption(_answered("review")),
-                         "Этап 2.2-2 (уточнение)")
+                         "Шаг 4 — уточнение (раунд 4-2)")
 
     def test_the_dossier_and_its_clarify_round_exist_in_both_modes(self):
         for mode in ("review", "decree"):
@@ -702,9 +749,11 @@ class LinksAreAskedAndGatedTests(unittest.TestCase):
                               "«VI. МАТЕРИАЛЫ ДЕЛА»", text)
                 self.assertIn(ROUND_LINK, text)
                 self.assertIn(PAGE_LINK, text)
-                self.assertIn(f"{ROUND_LINK} (Уточнение 1.1-2"
+                # Пин переписан в v88 (`flat_chain`): метка раунда в строке
+                # ссылки — плоская («1-2» и «2-2»).
+                self.assertIn(f"{ROUND_LINK} (Уточнение 1-2"
                               if mode == "decree" else
-                              f"{ROUND_LINK} (Уточнение 2.1-2", text)
+                              f"{ROUND_LINK} (Уточнение 2-2", text)
 
     def test_one_link_is_one_line_of_the_request(self):
         text = dossier.dossier_request(_answered("decree"), PROSECUTOR,

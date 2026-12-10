@@ -8302,14 +8302,17 @@ class MainWindow(QMainWindow):
         if chains:
             step = int(case.next_work_step() or 0)
             kind = f"2.{step}" if step else ""
-            shown = gmodes.node_display(self._gov_mode, kind) if kind else "1.1"
+            # v88 (`flat_chain`): первый шаг цепочки называется «Шаг 1» в
+            # обоих режимах — номер окна, а не номер режима.
+            shown = (gsteps.caption_by_case(case, kind) if kind
+                     else gsteps.caption_of(1))
             diag.event("gov.gap.first_step_ready",
                        case=str(case.number or ""), node=kind, shown=shown,
                        steps=len(case.current_plan() or []),
                        note="автозаявки первого постановления нет: прокурор "
-                            "нажимает этап сам")
+                            "нажимает шаг сам")
             self._set_status(
-                f"Цепочка получена — выберите вариант и нажмите «Этап {shown}» "
+                f"Цепочка получена — выберите вариант и нажмите «{shown}» "
                 "в окне постановления прокурора", THEME["accent"])
         return True
 
@@ -9004,6 +9007,12 @@ class MainWindow(QMainWindow):
                                             len(case.current_plan() or []))
                           or gmodes.node_display(getattr(self, "_gov_mode", ""),
                                                  kind))
+            #: v88 (`flat_chain`): подпись заявки и статуса — в родительном
+            #: падеже («Постановление Шага 2»), иначе печаталось бы
+            #: «Постановление этапа Шаг 2».
+            shown_genitive = (
+                gsteps.caption_genitive_of(gsteps.number_by_case(case, kind))
+                or shown_kind)
             # v68: служебные заявки (калибровка порядка, адаптация цепочки)
             # постановления не касаются — автозапрос по ним не нужен.
             if case is None or not kind or kind in ("__reorder__", "__adapt__"):
@@ -9099,10 +9108,10 @@ class MainWindow(QMainWindow):
                 document_kind="gov",
                 mode=self._gov_mode,
                 node_kind=kind,
-                # v82 (`decree_titles`): этап и дело — в нумерации режима
-                # («Постановление этапа 1.1 · Постановление №1»), а не всегда
-                # «Обращение №».
-                title=f"Постановление этапа {shown_kind} (автоматически) · "
+                # v82 (`decree_titles`), v88 (`flat_chain`): шаг и дело — в
+                # нумерации окна («Постановление Шага 2 · Постановление №1»),
+                # а не всегда «Обращение №».
+                title=f"Постановление {shown_genitive} (автоматически) · "
                       f"{gmodes.case_ref(self._gov_mode, case.number)}")
             mode, record = psend.enqueue(root, record)
             if mode == "duplicate":
@@ -9118,7 +9127,7 @@ class MainWindow(QMainWindow):
                        chars=len(request_text), queue=psend.queue_len(root))
             if mode == "queued":
                 self._set_status(
-                    f"Постановление этапа {shown_kind}: заявка в очереди — "
+                    f"Постановление {shown_genitive}: заявка в очереди — "
                     "уйдёт сразу после текущего запроса", THEME["accent"])
                 return False
             self._on_pending_send_restart(record, str(request_path))

@@ -77,6 +77,10 @@ CLOSE_FALLBACK = "Завершение обращения"
 #: (решение `ai_names_first_step_decree`): первый шаг называет ИИ.
 SITUATION_WORD = "Описание ситуации"
 
+#: Родительный падеж для шапок заявок: «ЗАЯВКА НА УТОЧНЕНИЕ ОПИСАНИЯ
+#: СИТУАЦИИ — ВОПРОСЫ ПРОКУРОРУ …» (v88, пункт 4 блока промта 1.53).
+SITUATION_WORD_GENITIVE = "Описания ситуации"
+
 #: Разбор строки плана ИИ живёт в `ogp_chain.split_step_body` (там же
 #: `parse_plan`): `gov_steps` импортирует `ogp_chain`, обратный импорт был бы
 #: циклическим. Здесь имя оставлено — его пользуют окно и пины v88.
@@ -183,6 +187,39 @@ def number_by_case(case, kind) -> int:
 def mode_of(case) -> str:
     """Режим дела (пустое дело — режим рассмотрения)."""
     return str(getattr(case, "mode", "") or "")
+
+
+#: Заголовки разделов вкладки «Цепочка этапов» (v88, решение `flat_chain`):
+#: раздел говорит о ШАГАХ, а не об «Этапе 1 / Этапе 2 / Этапе 3». Номера в
+#: заголовке нет — состав цепочки называет ИИ и он меняется по ходу дела, а
+#: номер каждого шага printed в его собственной строке списка.
+SECTION_TITLES_REVIEW: dict = {
+    "intake": "Шаг 1. Решение по обращению",
+    "measure": "Цепочка шагов по существу",
+    "close": "Предпоследний шаг. Завершение обращения",
+    DOSSIER_KIND: "Последний шаг. Дело",
+}
+SECTION_TITLES_DECREE: dict = {
+    # Узел «1» надзорного режима — не шаг цепочки (решение
+    # `ai_names_first_step_decree`): первый шаг называет ИИ.
+    "1": SITUATION_WORD,
+    "measure": "Цепочка шагов по существу",
+    "close": "",
+    DOSSIER_KIND: "Последний шаг. Дело",
+}
+
+
+def section_title(mode, kind: str) -> str:
+    """Заголовок раздела вкладки «Цепочка этапов» (v88, `flat_chain`).
+
+    Прежние заголовки «Этап 1. Решение по обращению», «Этап 2. Цепочка
+    постановлений по существу», «Этап 3. Итог по обращению» делили одну
+    последовательность на три счёта — пользователь просил одну цепочку шагов.
+    Профиль режима (`gov_modes.stage_title`) сохранён для служебных нужд.
+    """
+    titles = (SECTION_TITLES_DECREE if modes.is_decree(mode)
+              else SECTION_TITLES_REVIEW)
+    return str(titles.get(str(kind), "") or "")
 
 
 def caption_of(index) -> str:
@@ -293,6 +330,12 @@ def step_title(case, kind, doc_type: str = "") -> str:
     if text == DOSSIER_KIND or text == DOSSIER_WORD:
         return DOSSIER_WORD
     if text == CLOSE_KIND:
+        # v88 (решения `flat_chain` и `ai_decides_final_step`): в
+        # постановлении прокурора шага «завершение обращения» нет — служебный
+        # узел «3» в этом режиме и есть ПОСЛЕДНИЙ шаг цепочки «Дело»
+        # (номер size+1, тот же, что у узла «dossier»).
+        if modes.is_decree(mode):
+            return DOSSIER_WORD
         own = clean_title(mode, node_doc_type(case, CLOSE_KIND))
         return own or CLOSE_FALLBACK
     if text in ("1", "2"):

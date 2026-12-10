@@ -467,30 +467,38 @@ def _decree_case(chains: bool = True):
 class DecreeCaptionTests(unittest.TestCase):
     """Подпись главной кнопки в режиме постановления прокурора."""
 
+        # Пин переписан в v88 (решения пользователя `flat_chain` и
+        # `ai_names_first_step_decree`): одна плоская цепочка «Шаг N» на
+        # оба режима — нумерации «Этап 1.1» больше нет.
     def test_button_moves_to_the_first_step_of_the_chain(self):
-        self.assertEqual(stages.node_caption(_decree_case()), "Этап 1.1")
+        self.assertEqual(stages.node_caption(_decree_case()), "Шаг 1")
 
     def test_without_a_chain_the_button_still_asks_for_one(self):
+        # Пока цепочки нет, кнопка зовёт цепочку шагов: первый шаг и его
+        # название определяет ИИ по описанию ситуации.
         self.assertEqual(stages.node_caption(_decree_case(chains=False)),
-                         "Этап 1")
+                         "Цепочка шагов")
 
-    def test_steps_are_numbered_in_the_mode_numbering(self):
+    def test_steps_are_numbered_in_the_flat_numbering(self):
         case = _decree_case()
         case.set_work_node("2.1", answer="Постановление вынесено", done=True)
-        self.assertEqual(stages.node_caption(case), "Этап 1.2")
+        self.assertEqual(stages.node_caption(case), "Шаг 2")
 
-    def test_review_mode_numbering_is_untouched(self):
+    def test_review_mode_numbering_is_the_same_flat_chain(self):
         case = gcase.GovCase(number="2", appeal_raw="Обращение гражданина")
-        self.assertEqual(stages.node_caption(case), "Этап 1")
+        self.assertEqual(stages.node_caption(case), "Шаг 1")
         case.outcome = "принято к производству"
         case.apply_chains(CHAINS)
-        self.assertEqual(stages.node_caption(case), "Этап 2.1")
+        self.assertEqual(stages.node_caption(case), "Шаг 2")
 
-    def test_clarify_label_is_shown_in_the_mode_numbering(self):
+    def test_clarify_label_is_shown_in_the_flat_numbering(self):
+        # Метка раунда — плоская в обоих режимах: хранение служебное
+        # («2.1-2»), печать окна «1-2» у постановления прокурора и «2-2» в
+        # рассмотрении обращения (решение `one_round_before_and_after`).
         self.assertEqual(stages.shown_clarify_label(_decree_case(), "2.1-2"),
-                         "1.1-2")
+                         "1-2")
         review = gcase.GovCase(number="3")
-        self.assertEqual(stages.shown_clarify_label(review, "2.1-2"), "2.1-2")
+        self.assertEqual(stages.shown_clarify_label(review, "2.1-2"), "2-2")
 
     def test_clarify_layer_does_not_wait_for_an_intake_decision(self):
         source = _func(_src("ogp_stages.py"), "clarify_target")
@@ -550,8 +558,13 @@ class DecreeTitleTests(unittest.TestCase):
         source = _method("main.py", "MainWindow", "_auto_document_request")
         self.assertIn("gmodes.case_ref(self._gov_mode, case.number)", source)
         self.assertNotIn("Обращение №{case.number}", source)
-        self.assertIn('gmodes.node_display(getattr(self, "_gov_mode", ""), '
-                      'kind)', source)
+        # Пин переписан в v88 (`flat_chain`): номер шага считает `gov_steps`,
+        # а подпись заявки — в родительном падеже («Постановление Шага 2»).
+        self.assertIn("gsteps.caption_by_case(case, kind)", source)
+        self.assertIn("gsteps.caption_genitive_of(", source)
+        self.assertIn('f"Постановление {shown_genitive} (автоматически) · "',
+                      source)
+        self.assertNotIn("Постановление этапа {shown_kind}", source)
 
     def test_case_closed_status_is_mode_aware(self):
         source = _method("main.py", "MainWindow", "_on_gov_case_closed")
@@ -578,7 +591,11 @@ class DecreeAutoFirstTests(unittest.TestCase):
         source = _method("main.py", "MainWindow", "_apply_gov_gap")
         self.assertIn("dialog.refresh_case(case)", source)
         self.assertIn("gov.gap.first_step_ready", source)
-        self.assertIn("gmodes.node_display(self._gov_mode, kind)", source)
+        # Пин переписан в v88 (`flat_chain`): первый шаг называется «Шаг 1» —
+        # номером окна, а не нумерацией режима.
+        self.assertIn("gsteps.caption_by_case(case, kind)", source)
+        self.assertIn('f"Цепочка получена — выберите вариант и нажмите «{shown}» "',
+                      source)
         # ни автозаявки, ни перевода формы в ожидание
         self.assertNotIn("note_request_queued(", source)
         self.assertNotIn("_auto_document_request(", source)

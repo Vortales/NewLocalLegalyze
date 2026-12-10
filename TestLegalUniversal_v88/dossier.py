@@ -47,6 +47,7 @@ from pathlib import Path
 
 import doc_render as render
 import gov_modes as modes   # v87.1: режим окна — на уровне модуля (см. ниже)
+import gov_steps as gsteps   # v88 (`flat_chain`): сквозные номера шагов
 import ogp_stages   # v86: раздел «УТОЧНЕНИЯ …» в заявке итогового дела
 
 #: Границы блока дела в ответе ИИ (как `===УТОЧНЕНИЕ ЭТАПА===` у уточнения).
@@ -903,14 +904,22 @@ def dossier_request(case, prosecutor: str, number: str = "",
     for row in getattr(case, "stages", []) or []:
         if not isinstance(row, dict):
             continue
-        stages.append(f"  этап {row.get('kind')}: документ "
+        stages.append(f"  шаг {row.get('kind')}: документ "
                       f"№ {row.get('doc_number') or '—'}"
                       + (f", {row.get('when')}" if row.get("when") else ""))
+    # v88 (решение пользователя `flat_chain`): строки порядка печатаются
+    # СКВОЗНЫМИ номерами шагов одной цепочки («Шаг 2) О возбуждении…»), а не
+    # служебной нумерацией «2.1» и не нумерацией режима.
+    chain_steps = [step for step in (getattr(case, "work_plan", []) or [])
+                   if isinstance(step, dict)]
+    step_mode = modes.normalize(mode or getattr(case, "mode", "") or "")
     plan = []
-    for step in getattr(case, "work_plan", []) or []:
-        if isinstance(step, dict):
-            plan.append(f"  {step.get('n')}. {step.get('title')}"
-                        + (" [выполнен]" if step.get("done") else ""))
+    for step in chain_steps:
+        number = int(step.get("n") or 0)
+        caption = gsteps.caption_of(
+            gsteps.number(step_mode, f"2.{number}", len(chain_steps)))
+        plan.append(f"  {caption or f'шаг {number}'}) {step.get('title')}"
+                    + (" [выполнен]" if step.get("done") else ""))
     # v86 (п.3, решения `any_url_context` и `block_plus_field`): ссылки —
     # из ВСЕЙ памяти дела (включая ответы прокурора на уточнения), а строки
     # ответов уточнений уходят в заявку отдельным разделом: в выгрузке
@@ -966,7 +975,7 @@ def dossier_request(case, prosecutor: str, number: str = "",
         source_label,
         str(getattr(case, "appeal_raw", "") or "").strip(),
         "",
-        "ЧТО СТАЛО ИЗВЕСТНО ПО ЭТАПАМ (память дела):",
+        "ЧТО СТАЛО ИЗВЕСТНО ПО ШАГАМ (память дела):",
         "Видеофиксация и материалы: "
         + str(getattr(case, "facts_video", "") or "").strip(),
         "Доводы против: " + str(getattr(case, "facts_against", "") or "").strip(),
@@ -977,14 +986,17 @@ def dossier_request(case, prosecutor: str, number: str = "",
         "",
         "ВЫНЕСЕННЫЕ ПОСТАНОВЛЕНИЯ:",
         "\n".join(stages) or "  (нет)",
-        # v87.1: в надзорном режиме цепочка постановлений — это «Этап 1»,
-        # «этапа 2» в окне «Постановление Прокурора» нет.
-        ("ПОРЯДОК ЦЕПОЧКИ ПОСТАНОВЛЕНИЙ ПО СУЩЕСТВУ (Этап 1):" if decree
-         else "ПОРЯДОК ЭТАПА 2:"),
+        # v87.1, v88 (`flat_chain`): порядок один на оба режима — цепочка
+        # шагов.
+        "ПОРЯДОК ЦЕПОЧКИ ШАГОВ:",
         "\n".join(plan) or "  (нет)",
         "",
-        "УТОЧНЕНИЯ ЭТАПОВ И ПОДЭТАПОВ (вопрос — ответ прокурора):",
-        "\n".join(ogp_stages.clarify_context_lines(case)) or "  (уточнений не было)",
+        # v88 (пункт 5 блока промта 1.53): шапку раздела печатает сама память
+        # дела (`clarify_context_lines`) — у уточнений одного шага шапка
+        # «УТОЧНЕНИЯ ШАГОВ …», у раунда описания ситуации надзорного режима —
+        # «УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ …». Вторая шапка здесь дублировала её.
+        "\n".join(ogp_stages.clarify_context_lines(case))
+        or "УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):\n  (уточнений не было)",
         "",
         "ССЫЛКИ, КОТОРЫЕ НАДО ПОМЕСТИТЬ В РАЗДЕЛ «VI. МАТЕРИАЛЫ ДЕЛА» "
         "(каждую с новой строки, без нумерации; в скобках — слова прокурора, "

@@ -2585,11 +2585,20 @@ class V391LayoutTests(unittest.TestCase):
     def test_stage_combo_uses_short_labels_with_tooltips(self):
         # v62: вкладки «Постановление» с комбобоксом этапа нет — этапы идут
         # тремя блоками в «Цепочке этапов», с короткими подписями.
-        # v80, пункт 4.1: заголовки этапов переехали в единый источник
-        # `gov_modes` — режим окна («Рассмотреть Обращение» / «Постановление
-        # Прокурора») меняет состав этапов и их нумерацию.
+        # v80, пункт 4.1: заголовки разделов переехали в единый источник —
+        # режим окна («Рассмотреть Обращение» / «Постановление Прокурора»)
+        # меняет состав разделов. Пин переписан в v88 (решение пользователя
+        # `flat_chain`): заголовки даёт `gov_steps.section_title` и говорит
+        # он шагами («Шаг 1. Решение по обращению», «Цепочка шагов по
+        # существу», «Предпоследний шаг. Завершение обращения»), а не
+        # «Этапом 1 / Этапом 2 / Этапом 3». Профиль `gov_modes.stage_title`
+        # сохранён для служебных нужд — его текст проверен ниже.
         for kind in ("intake", "measure", "close"):
-            self.assertIn(f'modes.stage_title(self.mode, "{kind}")', self.src)
+            self.assertIn(f'steps.section_title(self.mode, "{kind}")', self.src)
+        steps_src = _P("gov_steps.py").read_text(encoding="utf-8")
+        self.assertIn("Шаг 1. Решение по обращению", steps_src)
+        self.assertIn("Цепочка шагов по существу", steps_src)
+        self.assertIn("Предпоследний шаг. Завершение обращения", steps_src)
         profiles = _P("gov_modes.py").read_text(encoding="utf-8")
         self.assertIn("Этап 1. Решение по обращению", profiles)
         self.assertIn("Этап 2. Цепочка постановлений по существу", profiles)
@@ -2973,7 +2982,9 @@ class V41TwoStageAutoTests(unittest.TestCase):
         src = (_P("postanovlenie_prokuror_ui.py")).read_text(encoding="utf-8")
         # v62: подсказки этапа живут в ogp_stages (без длинных абзацев в форме).
         import ogp_stages
-        self.assertIn("Сначала выполните этап 1", ogp_stages.node_state(
+        # Пин переписан в v88 (решение `flat_chain`): подсказка говорит шагом
+        # плоской цепочки — «Сначала выполните шаг 1.»
+        self.assertIn("Сначала выполните шаг 1", ogp_stages.node_state(
             __import__("gov_case").GovCase(), "2.1").get("hint", ""))
         self.assertIn("_stage3_hint", src)
 

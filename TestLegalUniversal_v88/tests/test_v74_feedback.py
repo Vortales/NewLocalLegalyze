@@ -847,9 +847,11 @@ class IntakeRequestTests(_PromptConfigMixin, unittest.TestCase):
     def test_request_fits_the_length_limit(self):
         limit = pdata._INTAKE_REQUEST_LIMIT
         self.assertEqual(limit, 6000)
-        # Пин переписан в v88 (`flat_chain`): шапка заявки стала «(ШАГ 1)»
-        # вместо «(ЭТАП 1)» — на один знак короче, 4828 → 4827.
-        self.assertEqual(len(self.text), 4827,
+        # Пин переписан в v88 (`flat_chain`, пункт 2 блока промта 1.53):
+        # шапка заявки стала «(ШАГ 1)» вместо «(ЭТАП 1)» (−1 знак), а образец
+        # строки варианта цепочки несёт вид деятельности и «ЗАЧЕМ:» — строки
+        # длиннее, 4828 → 4919.
+        self.assertEqual(len(self.text), 4919,
                          "длина заявки пинится в ИСПРАВЛЕНИЯ_v74.md")
         self.assertLessEqual(len(self.text), limit)
 

@@ -259,11 +259,13 @@ class V49SingleStagePlaceTests(unittest.TestCase):
         self.assertNotIn("def _build_document_tab", self.ui)
         self.assertIn("def _build_chain_tab", self.ui)
         chain = _block(self.ui, "def _build_chain_tab", "def _refresh_chain_view")
-        # v80, пункт 4.1: заголовки трёх блоков этапов берёт `gov_modes` —
-        # единый источник названий (раньше они расходились с
-        # `ogp_chain.ETAP_TITLES`).
+        # v80, пункт 4.1: заголовки трёх блоков берёт единый источник
+        # (раньше названия расходились с `ogp_chain.ETAP_TITLES`). Пин
+        # переписан в v88 (решение пользователя `flat_chain`): источник —
+        # `gov_steps.section_title`, заголовки говорят шагами, а не этапами.
         for kind in ("intake", "measure", "close"):
-            self.assertIn(f'modes.stage_title(self.mode, "{kind}")', chain)
+            self.assertIn(f'steps.section_title(self.mode, "{kind}")', chain)
+        self.assertNotIn("Этап 1. Решение по обращению", chain)
         profiles = _src("gov_modes.py")
         for marker in ("Этап 1. Решение по обращению",
                        "Этап 2. Цепочка постановлений по существу",

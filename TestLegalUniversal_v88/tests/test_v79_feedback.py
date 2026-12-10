@@ -624,18 +624,19 @@ class ProsecutorProfileUntouchedTests(unittest.TestCase):
         # обратной связи v80), а подпись читается в форме и в кнопке
         # «Повторить отправку». Прежнее правило «профиль совпадает с v78
         # побайтово, кроме режимных аргументов» отменено в этой части.
-        kind_title_now = 'f"Этап {modes.node_display(self.mode, kind)}")'
-        kind_title_v78 = 'f"Этап {kind}")'
-        kind_comment = (
-            "        # v83 (`decree_wording`): «Этап 1.2 · Постановление №1», "
-            "а не\n"
-            "        # «Этап 2.2 …» — подпись читается в форме и в «Повторить "
-            "отправку».\n")
+        # v88 (решение пользователя `flat_chain`): четвёртая разрешённая
+        # разница переписана — подпись шага больше не собирается из номера
+        # режима («Этап 1.2» у постановления прокурора, «Этап 2.2» в
+        # рассмотрении обращения), её считает `gov_steps` по плоской цепочке
+        # окна («Шаг 2» в обоих режимах). Прежнее правило v83 `decree_wording`
+        # («подпись этапа — в нумерации окна режима») в этой части отменено.
+        kind_title_now = "title = steps.caption_by_case(self.case, kind) or kind"
+        kind_title_v78 = ('title = {"1": "Этап 1", "3": "Этап 3"}.get(\n'
+                          '            kind, f"Этап {kind}")')
         self.assertIn(kind_title_now, current)
         normalized = (current.replace(", mode=self.mode", "")
                       .replace("                mode=self.mode,\n", "")
                       .replace(title_now, title_v78)
-                      .replace(kind_comment, "")
                       .replace(kind_title_now, kind_title_v78))
         self.assertEqual(normalized,
                          _code(previous.read_text(encoding="utf-8"),

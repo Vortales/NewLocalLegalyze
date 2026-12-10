@@ -233,7 +233,10 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(case.next_work_step(), 1)
         state = ogp_stages.node_state(case, "2.2")
         self.assertFalse(state["can_run"])
-        self.assertIn("2.1", state["hint"])
+        # Пин переписан в v88 (`flat_chain`): причина блокировки называет шаг
+        # плоской цепочки, а не служебный узел «2.1».
+        self.assertIn("«Шаг 2»", state["hint"])
+        self.assertNotIn("2.1", state["hint"])
 
     def test_previous_step_needs_answer(self):
         case = _case_with_chains()
@@ -342,7 +345,8 @@ class ContextTests(unittest.TestCase):
         text = gc.reorder_request(case)
         self.assertIn("ПРОКУРОР ИЗМЕНИЛ ПОРЯДОК", text)
         self.assertIn("1. О наложении штрафной санкции", text)
-        self.assertIn("Выполненные подэтапы не меняй", text)
+        # Пин переписан в v88 (`flat_chain`): заявка говорит о шагах цепочки.
+        self.assertIn("Выполненные шаги не меняй", text)
 
 
 class PrettyAnswerTests(unittest.TestCase):
@@ -635,12 +639,14 @@ class FormSourceTests(unittest.TestCase):
     def test_chain_tab_has_all_three_stages(self):
         block = self.ui[self.ui.index("def _build_chain_tab"):
                         self.ui.index("def _refresh_chain_view")]
-        # v80, пункт 4.1: блоки всех трёх этапов строятся по-прежнему, а
+        # v80, пункт 4.1: блоки всех трёх разделов строятся по-прежнему, а
         # показывает их режим окна (`_apply_mode_stages`): в постановлении
-        # прокурора этапы решения по обращению и итога скрыты. Заголовки —
-        # из единого источника `gov_modes`.
+        # прокурора разделы решения по обращению и завершения скрыты. Пин
+        # переписан в v88 (решение пользователя `flat_chain`): заголовки —
+        # из единого источника `gov_steps.section_title` и говорят шагами.
         for kind in ("intake", "measure", "close"):
-            self.assertIn(f'modes.stage_title(self.mode, "{kind}")', block)
+            self.assertIn(f'steps.section_title(self.mode, "{kind}")', block)
+        self.assertNotIn("modes.stage_title(self.mode,", block)
         self.assertIn("_apply_mode_stages", block)
         profiles = _src("gov_modes.py")
         for marker in ("Этап 1. Решение по обращению",

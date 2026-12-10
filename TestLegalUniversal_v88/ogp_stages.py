@@ -797,14 +797,18 @@ def _plan(case) -> list:
 
 
 def shown_kind(case, kind) -> str:
-    """Номер узла в нумерации окна: «2.1» → «1.1» в надзорном режиме (v83).
+    """Узел в нумерации окна: «2.1» → «Шаг 2» (v88, решение `flat_chain`).
 
-    Решение пользователя `decree_wording` (пункт 5 «Дополнение.txt»):
-    подсказки, заявки и подписи говорят с прокурором на языке окна, а внутри
-    дела узел остаётся «2.N» — дела прежних выпусков читаются без перенумерации
-    (`gov_modes.node_display`, правило v80 пункта 4.1).
+    Окно показывает ОДНУ плоскую цепочку шагов в обоих режимах, поэтому
+    подсказки, заявки и подписи говорят номером шага, а внутри дела узел
+    остаётся служебным «2.N» (решение `no_legacy_cases`: переноса старых дел
+    нет, но падать клиент не обязан).
+
+    Прежнее правило v83 `decree_wording` — нумерация режима, где «2.1» у
+    постановления прокурора печаталось как «1.1» (`gov_modes.node_display`) —
+    в v88 отменено решением пользователя `flat_chain`.
     """
-    return modes.node_display(getattr(case, "mode", ""), str(kind or ""))
+    return steps.caption_by_case(case, kind) or str(kind or "")
 
 
 def dossier_skipped(case) -> bool:
@@ -886,7 +890,7 @@ def node_state(case, kind) -> dict:
         },
     }
     if not etap:
-        state["hint"] = "Неизвестный этап."
+        state["hint"] = "Неизвестный шаг."
         return state
     if etap == ETAP_1:
         # v63: кнопка «Этап 1» доступна сразу после вставки текста обращения.
@@ -896,60 +900,69 @@ def node_state(case, kind) -> dict:
         # всегда, когда текст обращения есть.
         state["can_run"] = bool(str(case.appeal_raw or "").strip())
         state["can_save"] = bool(answer and (stage1 or decree))
+        # v88 (`flat_chain`): первый шаг — «Шаг 1» в обоих режимах.
+        first = steps.caption_of(1)
         state["hint"] = (
-            "Опишите ситуацию, которую прокурор установил сам, и нажмите "
-            "«Этап 1»: ИИ оценит полноту описания и предложит цепочку "
-            "постановлений по существу." if decree else
-            "Вставьте текст обращения и нажмите «Этап 1»: ИИ решит "
-            "судьбу обращения и предложит цепочки этапа 2.")
+            f"Опишите ситуацию, которую прокурор установил сам, и нажмите "
+            f"главную кнопку: ИИ оценит полноту описания и назовёт цепочку "
+            f"шагов, включая {first.lower()}." if decree else
+            f"Вставьте текст обращения и нажмите «{first}»: ИИ решит "
+            "судьбу обращения и предложит варианты цепочки шагов.")
         return state
     if not decree and not stage1:
-        state["hint"] = "Сначала выполните этап 1."
+        state["hint"] = f"Сначала выполните {steps.caption_of(1).lower()}."
         return state
     if not decree and stage1_closes(stage1):
-        state["hint"] = (f"Этап 1 завершён: {stage1_label(stage1)} — этапы 2 и "
-                         "3 не наступают.")
+        state["hint"] = (f"{steps.caption_of(1)} завершён: "
+                         f"{stage1_label(stage1)} — дальнейшие шаги не "
+                         "наступают.")
         return state
     if etap == ETAP_2:
-        # v83 (`decree_wording`): номер подэтапа в подсказках — в нумерации
-        # окна («1.1» в постановлении прокурора, «2.1» в рассмотрении).
+        # v88 (`flat_chain`): номер шага в подсказках — сквозной («Шаг 2» в
+        # обоих режимах), а первое нажатие на кнопку шага открывает раунд
+        # уточнения (решение `clarify_on_step_press`).
         shown = shown_kind(case, f"2.{step}")
         if not _plan(case):
             # v66: причину блокировки не прячем и предлагаем ручной повтор.
             state["hint"] = (
-                "Ситуация описана, но варианты цепочки постановлений от ИИ не "
+                "Ситуация описана, но варианты цепочки шагов от ИИ не "
                 "получены — цепочка не открывается. Запросите их повторно: "
-                "кнопка «Этап 1». Локально цепочки не выдумываются."
+                f"кнопка «{steps.caption_of(1)}». Локально цепочки не "
+                "выдумываются."
                 if decree else
-                "Обращение принято, но варианты цепочки этапа 2 от ИИ не "
-                "получены — этап 2 не открывается. Запросите их повторно: "
-                "кнопка «Этап 1» (или «Проверить ещё раз»). Локально цепочки "
-                "не выдумываются.")
+                "Обращение принято, но варианты цепочки шагов от ИИ не "
+                "получены — цепочка не открывается. Запросите их повторно: "
+                f"кнопка «{steps.caption_of(1)}» (или «Проверить ещё раз»). "
+                "Локально цепочки не выдумываются.")
             return state
         step_info = _step_by_number(case, step)
         if not step_info:
-            state["hint"] = f"Подэтап {shown} не найден в выбранной цепочке."
+            state["hint"] = f"«{shown}» не найден в выбранной цепочке."
             return state
         blocked = _blocked_reason(case, step)
         state["can_run"] = not blocked
         state["can_save"] = bool(answer) and not step_info.get("needs_rerun", False)
         state["hint"] = blocked or (
-            f"Подэтап {shown}: введите, что стало известно, и нажмите "
-            f"«Этап {shown}».")
+            f"«{shown}»: введите, что стало известно, и нажмите «{shown}» — "
+            "первое нажатие откроет раунд уточнения, следующее отправит "
+            "заявку постановления.")
         return state
     # Этап 3
     if decree:
-        # v83 (`decree_node_gate`): этапа итога по обращению в надзорном
-        # режиме нет — после последнего подэтапа цепочки формируют «Дело»,
-        # а затем дело закрывают (`decree_caption`, `close_blocked`).
-        state["hint"] = ("В постановлении прокурора этапа итога по обращению "
-                         "нет: после последнего подэтапа цепочки формируется "
-                         "«Дело», а затем постановление закрывается.")
+        # v83 (`decree_node_gate`), v88 (`flat_chain`,
+        # `ai_decides_final_step`): шага итога по обращению в надзорном режиме
+        # нет — служебный узел «3» здесь и есть ПОСЛЕДНИЙ шаг цепочки «Дело»,
+        # а после напечатанного дела постановление закрывается.
+        state["hint"] = ("В постановлении прокурора шага завершения обращения "
+                         "нет: последний шаг цепочки — итоговое «Дело», а "
+                         "затем постановление закрывается.")
         return state
     state["can_run"] = _stage3_allowed(case)
     state["can_save"] = bool(answer)
-    state["hint"] = ("ИИ сам выберет вид завершения по смыслу всех этапов — "
-                     "нажмите «Этап 3», чтобы получить решение.")
+    close_step = (steps.caption_by_case(case, "3")
+                  or "Шаг завершения обращения")
+    state["hint"] = ("ИИ сам выберет вид завершения по смыслу всех шагов — "
+                     f"нажмите «{close_step}», чтобы получить решение.")
     return state
 
 
@@ -976,23 +989,25 @@ def _previous_numbers(case, number: int) -> list:
 def _blocked_reason(case, number: int) -> str:
     """Почему нельзя отправить подэтап в ИИ (пусто — можно).
 
-    v83 (`decree_node_gate` = strict): порядок подэтапов остаётся строгим и в
-    надзорном режиме — «Этап 1.2» открывается после ответа ИИ по «Этап 1.1» и
+    v83 (`decree_node_gate` = strict): порядок шагов остаётся строгим и в
+    надзорном режиме — «Шаг 2» открывается после ответа ИИ по «Шагу 1» и
     отметки «выполнен». Номера в причине блокировки печатаются в нумерации
-    окна (`shown_kind`), чтобы прокурор постановления прокурора не искал
-    «подэтап 2.1», которого на экране нет.
+    окна (`shown_kind`), чтобы прокурор не искал служебный «подэтап 2.1»,
+    которого на экране нет (v88, `flat_chain`).
     """
     for prev in _previous_numbers(case, number):
         prev_shown = shown_kind(case, f"2.{prev}")
+        prev_genitive = (steps.caption_genitive_of(
+            steps.number_by_case(case, f"2.{prev}")) or prev_shown)
         node = case.work_node(f"2.{prev}")
         if not str(node.get("answer", "") or "").strip():
-            return (f"Сначала пройдите подэтап {prev_shown}: подэтапы идут "
+            return (f"Сначала пройдите «{prev_shown}»: шаги идут "
                     "строго по порядку.")
         if node.get("stale"):
-            return (f"Поле 1 подэтапа {prev_shown} изменено после ответа ИИ — "
-                    f"прогоните подэтап {prev_shown} снова.")
+            return (f"Поле 1 «{prev_genitive}» изменено после ответа ИИ — "
+                    f"прогоните «{prev_shown}» снова.")
         if not node.get("done"):
-            return f"Подэтап {prev_shown} ещё не отмечен выполненным."
+            return f"«{prev_shown}» ещё не отмечен выполненным."
     return ""
 
 
@@ -1015,21 +1030,25 @@ def close_reason(case) -> str:
     """
     decree = modes.is_decree(getattr(case, "mode", ""))
     stage1 = "" if decree else stage1_from_outcome(getattr(case, "outcome", ""))
+    # v88 (`flat_chain`): вопрос закрытия говорит сквозными номерами шагов
+    # одной цепочки — в обоих режимах.
     if not decree and not stage1:
-        return "этап 1 не выполнен"
+        return f"{steps.caption_of(1).lower()} не выполнен"
     if stage1_closes(stage1):
-        return "этап 1 — " + stage1_label(stage1).lower()
+        return f"{steps.caption_of(1).lower()} — " + stage1_label(stage1).lower()
     plan = _plan(case)
     if not plan:
-        # v83 (`decree_wording`): в надзорном режиме нет «плана этапа 2» —
-        # цепочка постановлений по существу показана как «Этап 1».
-        return ("цепочка постановлений не получена" if decree
-                else "план этапа 2 не получен")
+        return "цепочка шагов не получена"
     pending = [int(step.get("n") or 0) for step in plan
                if not _node_answered(case, int(step.get("n") or 0))]
     if pending:
-        shown = [shown_kind(case, f"2.{n}") for n in pending]
-        return "шаги " + ", ".join(shown) + " не вынесены"
+        numbers = [steps.number_by_case(case, f"2.{n}") for n in pending]
+        listed = ", ".join(str(n) for n in numbers if n)
+        # v88 (`flat_chain`): один невынесенный шаг — «шаг 3 не вынесен»,
+        # несколько — «шаги 2, 3 не вынесены».
+        if len(numbers) == 1:
+            return f"шаг {listed} не вынесен"
+        return f"шаги {listed} не вынесены"
     return ""
 
 
@@ -1248,14 +1267,16 @@ def overall_badge(case) -> str:
     if decree:
         # v83, v88: после последнего шага — «Дело» (последний шаг цепочки), а
         # когда оно напечатано или ИИ сказал «не нужно» — закрытие.
+        # v88 (`flat_chain`, `ai_decides_final_step`): значок последнего шага
+        # один на оба режима — «последний шаг: итоговое дело».
         if dossier_printed(case):
-            return "итоговое дело собрано"
+            return "последний шаг: итоговое дело собрано"
         try:
             due = bool(case.dossier_due())
         except Exception:
             due = False
         if due:
-            return "итоговое дело"
+            return "последний шаг: итоговое дело"
         return "цепочка шагов пройдена"
     if stage3_done(case):
         if dossier_printed(case):
@@ -1425,7 +1446,11 @@ def adaptive_reason(case) -> str:
         declined = declined_next_step(case, kind)
         if declined:
             # v88 (решение `flat_chain`): повод называется шагом цепочки.
-            where = (steps.caption_by_case(case, kind)
+            # v88 (`flat_chain`): повод называет шаг в родительном падеже —
+            # «в уточнении Шага 2».
+            index = steps.number_by_case(case, kind)
+            where = (steps.caption_genitive_of(index)
+                     or steps.caption_by_case(case, kind)
                      or steps.SITUATION_WORD)
             reasons.append(f"прокурор отклонил следующий шаг в уточнении "
                            f"{where} («{declined}») — шаг из остатка "
@@ -1796,14 +1821,14 @@ def clarify_hint(case) -> str:
                  "«VI. МАТЕРИАЛЫ ДЕЛА» итогового «Дела» (решение "
                  "`links_per_page_after_step`).")
     parts.append("Стоп-кран «Достаточно» закрывает раунды этого шага: порядок "
-                 "цепочки продолжится по имеющимся сведениям.")
+                 "цепочки шагов продолжится по имеющимся сведениям.")
     if adaptive_due(case):
         parts.append("Есть повод пересобрать остаток цепочки — ИИ получит это "
                      "задание вместе с заявкой (" + adaptive_reason(case) + ").")
     return " ".join(parts)
 
 
-def clarify_summary(case, kind) -> str:
+def clarify_summary(case, kind, head: bool = True) -> str:
     """«УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора)» для заявки и памяти дела.
 
     Решение пользователя v68 `separate`: ответы раундов живут отдельно от поля
@@ -1823,10 +1848,13 @@ def clarify_summary(case, kind) -> str:
     # (v81 `one_round_before_chain`) — в надзорном режиме шага у него нет
     # (решение v88 `ai_names_first_step_decree`).
     if parsed["etap"] == ETAP_1 and modes.is_decree(getattr(case, "mode", "")):
-        head = "ПРОВЕРКИ СИТУАЦИИ"
+        head_word = "ПРОВЕРКИ СИТУАЦИИ"
     else:
-        head = "ШАГОВ"
-    lines = [f"УТОЧНЕНИЯ {head} (вопрос — ответ прокурора):"]
+        head_word = "ШАГОВ"
+    # v88 (`flat_chain`): заголовок раздела один на всю память дела — его
+    # печатает первый блок (`head=True`), остальные блоки идут без повтора.
+    lines = ([f"УТОЧНЕНИЯ {head_word} (вопрос — ответ прокурора):"]
+             if head else [])
     index = steps.number_by_case(case, kind)
     for row in rows:
         # v87.1 (работа над ошибками), v88 (`one_round_before_and_after`):
@@ -1896,20 +1924,28 @@ def clarify_context_lines(case) -> list:
     if not adaptive_enabled(case):
         return []
     lines = []
+    # Раунд узла «1» печатается своей шапкой: в постановлении прокурора это
+    # «УТОЧНЕНИЯ ПРОВЕРКИ СИТУАЦИИ …», в рассмотрении обращения раундов у
+    # узла «1» обычно нет (там реквизиты спрашивает `intake_clarify_request`).
     block = clarify_summary(case, "1")
+    # v88 (`flat_chain`): шапка «УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):»
+    # печатается ОДИН раз, а дальше идут строки раундов всех шагов цепочки.
+    # В постановлении прокурора узел «1» печатает СВОЮ шапку («…ПРОВЕРКИ
+    # СИТУАЦИИ…»), поэтому шапка шагов после него ещё не напечатана.
+    printed_head = False
     if block:
         lines.append(block)
         lines.append("")
-    for step in _plan(case):
-        kind = f"2.{int(step.get('n') or 0)}"
-        block = clarify_summary(case, kind)
+        printed_head = not modes.is_decree(getattr(case, "mode", ""))
+    kinds = [f"2.{int(step.get('n') or 0)}" for step in _plan(case)] + ["3"]
+    for kind in kinds:
+        if not clarify_rounds(case, kind):
+            continue
+        block = clarify_summary(case, kind, head=not printed_head)
+        printed_head = True
         if block:
             lines.append(block)
             lines.append("")
-    block = clarify_summary(case, "3")
-    if block:
-        lines.append(block)
-        lines.append("")
     return lines
 
 

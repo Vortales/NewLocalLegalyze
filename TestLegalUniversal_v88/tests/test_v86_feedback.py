@@ -523,19 +523,23 @@ class ProsecutorAnswersInMemoryTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual([row["n"] for row in rows], [1, 2])
         self.assertEqual(rows[0]["node"], "2.1")
-        # v87.1: узел хранится служебным («2.1»), а метка раунда печатается в
-        # нумерации окна — «1.1-2» (единое правило `modes.shown_round_label`).
-        self.assertEqual(rows[0]["label"], "1.1-2")
+        # Пин переписан в v88 (`flat_chain`, `one_round_before_and_after`):
+        # узел хранится служебным («2.1»), а метка раунда печатается плоской —
+        # «1-2» (единое правило `gov_steps.shown_round_label`).
+        self.assertEqual(rows[0]["label"], "1-2")
         self.assertIn(MATERIAL_LINK, rows[1]["text"])
 
     def test_answers_become_marked_service_lines(self):
         case = _answered_case()
         lines = case.prosecutor_answer_lines()
-        # v87.1: служебная строка памяти дела говорит в нумерации окна.
-        self.assertEqual(lines[0], "Ответ прокурора (уточнение 1.1-2, "
-                                   "вопрос 1): Адвокат")
-        self.assertEqual(lines[1], "Ответ прокурора (уточнение 1.1-2, "
-                                   f"вопрос 2): Да, {MATERIAL_LINK}")
+        # Пин переписан в v88 (пункт 5 блока промта 1.53, решения `flat_chain`
+        # и `one_round_before_and_after`): служебная строка памяти дела говорит
+        # СКВОЗНЫМ номером шага и плоской меткой раунда — «уточнение шага 1,
+        # раунд 1-2», а не нумерацией режима «1.1-2».
+        self.assertEqual(lines[0], "Ответ прокурора (уточнение шага 1, "
+                                   "раунд 1-2, вопрос 1): Адвокат")
+        self.assertEqual(lines[1], "Ответ прокурора (уточнение шага 1, "
+                                   f"раунд 1-2, вопрос 2): Да, {MATERIAL_LINK}")
 
     def test_answers_are_written_into_the_prosecutor_decision(self):
         case = _answered_case()
@@ -623,9 +627,13 @@ class DeclinedStepAdaptationTests(unittest.TestCase):
              "chosen": [], "own": "Не требуется", "text": ""}])
         case.work_adapt_pending = True
         reason = ogp_stages.adaptive_reason(case)
-        self.assertIn("прокурор отклонил следующий шаг в уточнении 1.2", reason)
+        # Пин переписан в v88 (решение `flat_chain`): повод называет шаг
+        # плоской цепочки — «в уточнении Шага 2», а исключается ШАГ.
+        self.assertIn("прокурор отклонил следующий шаг в уточнении Шага 2",
+                      reason)
         self.assertIn("Не требуется", reason)
-        self.assertIn("подэтап из остатка цепочки исключается", reason)
+        self.assertIn("шаг из остатка цепочки исключается", reason)
+        self.assertIn("в порядке цепочки шагов", reason)
 
     def test_a_positive_answer_is_not_a_decline(self):
         case = _answered_case()
@@ -662,8 +670,9 @@ class MemoryLinksTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         link, context = rows[0]
         self.assertEqual(link, MATERIAL_LINK)
-        # v87.1: метка раунда в строке ссылки — в нумерации окна.
-        self.assertIn("Уточнение 1.1-2", context)
+        # Пин переписан в v88 (`flat_chain`): метка раунда в строке ссылки —
+        # плоская («1-2»), а не в нумерации режима («1.1-2»).
+        self.assertIn("Уточнение 1-2", context)
         self.assertIn("Есть ли видеозапись задержания?", context)
 
     def test_two_links_of_one_domain_stay_separate(self):
@@ -685,8 +694,12 @@ class MemoryLinksTests(unittest.TestCase):
         text = dossier.dossier_request(case, "Jonathan Raine",
                                        number="DJA-08122026JR-01",
                                        mode=case.mode)
-        self.assertIn("УТОЧНЕНИЯ ЭТАПОВ И ПОДЭТАПОВ (вопрос — ответ "
-                      "прокурора):", text)
+        # Пин переписан в v88 (решение пользователя `flat_chain`): раздел
+        # памяти дела в заявке «Дела» называется «УТОЧНЕНИЯ ШАГОВ …» и шапка
+        # печатается один раз — её даёт сама память дела.
+        self.assertIn("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):", text)
+        self.assertEqual(
+            text.count("УТОЧНЕНИЯ ШАГОВ (вопрос — ответ прокурора):"), 1)
         self.assertIn("Ответ прокурора: Да, " + MATERIAL_LINK, text)
         self.assertIn(MATERIAL_LINK, text)
         # адрес печатается один раз, а подпись — словами прокурора
@@ -780,8 +793,11 @@ class DossierLinksRoundTests(unittest.TestCase):
             asked="08.12.2026 12:20", answered="08.12.2026 12:21",
             lines=[f"Видеозапись: {MATERIAL_LINK}"], links=[MATERIAL_LINK])
         case.remember_prosecutor_answers()
-        self.assertIn("Ответ прокурора (уточнение дела): Видеозапись: "
-                      + MATERIAL_LINK, case.own_decision)
+        # Пин переписан в v88 (`links_per_page_after_step`): строки прямых
+        # ссылок на страницы .png помечены как ссылки итогового «Дела», а не
+        # как раунд узла «дела».
+        self.assertIn("Ответ прокурора (ссылки на страницы итогового «Дела»): "
+                      "Видеозапись: " + MATERIAL_LINK, case.own_decision)
         self.assertIn(MATERIAL_LINK, dossier.memory_links(case))
 
     def test_the_round_file_name_and_text(self):

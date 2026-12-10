@@ -559,20 +559,33 @@ class IntakeClarifyTests(unittest.TestCase):
             self._case(appeal_date="06.12.2026"), "review"))
 
     def test_the_label_and_the_file_name(self):
+        # Пин переписан в v88 (решения `flat_chain` и
+        # `ai_names_first_step_decree`): раунд перед первым постановлением
+        # зовётся «Шаг 1-Уточнение», а в постановлении прокурора шага принятия
+        # обращения нет — там «Описание ситуации-Уточнение».
         case = self._case()
         self.assertEqual(gcase.intake_clarify_label(case, "review"),
-                         "Этап 1-Уточнение")
+                         "Шаг 1-Уточнение")
         self.assertEqual(gcase.intake_clarify_request_name(case, "review"),
-                         "Этап 1-Уточнение.txt")
+                         "Шаг 1-Уточнение.txt")
         self.assertEqual(gcase.intake_clarify_label(
-            self._case(mode="decree"), "decree"), "Этап 1-Уточнение")
+            self._case(mode="decree"), "decree"), "Описание ситуации-Уточнение")
 
     def test_the_request_names_the_gaps_and_forbids_the_document(self):
         text = gcase.intake_clarify_request(self._case(), "review",
                                             "Jonathan Raine")
         first = text.splitlines()[0]
-        self.assertEqual(first, "ЗАЯВКА НА ЭТАП 1-УТОЧНЕНИЕ — ВОПРОСЫ "
+        # Пин переписан в v88 (пункт 4 блока промта 1.53): шапка раунда —
+        # «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 1 — ВОПРОСЫ ПРОКУРОРУ ПЕРЕД ПЕРВЫМ
+        # ПОСТАНОВЛЕНИЕМ» (в постановлении прокурора — «…УТОЧНЕНИЕ ОПИСАНИЯ
+        # СИТУАЦИИ…»).
+        self.assertEqual(first, "ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 1 — ВОПРОСЫ "
                                 "ПРОКУРОРУ ПЕРЕД ПЕРВЫМ ПОСТАНОВЛЕНИЕМ")
+        decree = gcase.intake_clarify_request(self._case(mode="decree"),
+                                              "decree", "Jonathan Raine")
+        self.assertEqual(decree.splitlines()[0],
+                         "ЗАЯВКА НА УТОЧНЕНИЕ ОПИСАНИЯ СИТУАЦИИ — ВОПРОСЫ "
+                         "ПРОКУРОРУ ПЕРЕД ПЕРВЫМ ПОСТАНОВЛЕНИЕМ")
         self.assertIn("Прокурор: Jonathan Raine", text)
         self.assertIn("ЧЕГО НЕ ХВАТАЕТ (нашёл клиент — спроси об этом):", text)
         self.assertIn("дата обращения", text)
@@ -585,7 +598,8 @@ class IntakeClarifyTests(unittest.TestCase):
         case = self._case()
         self.assertTrue(ogp_stages.clarify_ready(case, "1"))
         self.assertEqual(ogp_stages.clarify_target(case), "1")
-        self.assertEqual(ogp_stages.clarify_caption(case), "Этап 1-Уточнение")
+        # Пин переписан в v88 (`flat_chain`): подпись раунда — «Шаг 1».
+        self.assertEqual(ogp_stages.clarify_caption(case), "Шаг 1-Уточнение")
 
     def test_the_auto_document_request_waits_for_the_answer(self):
         body = _func(MAIN, "_auto_document_request")
@@ -697,10 +711,12 @@ class SupervisionTests(unittest.TestCase):
         return case
 
     def test_the_document_request_head_speaks_the_mode(self):
+        # Пин переписан в v88 (`flat_chain`): слово режима в шапке осталось
+        # («ПОСТАНОВЛЕНИЕ ПРОКУРОРА»), а номер — сквозной номер шага.
         first = gcase.node_document_request(
             self._decree(), "2.1", "Jonathan Raine").splitlines()[0]
         self.assertEqual(first, "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА "
-                                "(этап 1.1) — ДОКУМЕНТ")
+                                "(ШАГ 1) — ДОКУМЕНТ")
         self.assertNotIn("ПО ОБРАЩЕНИЮ", first)
 
     def test_the_review_head_is_untouched(self):
@@ -709,23 +725,34 @@ class SupervisionTests(unittest.TestCase):
         self.assertIn("ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ", first)
 
     def test_the_request_head_synonym_is_recognised(self):
+        # Пин переписан в v88 (`flat_chain`): шапка говорит «(шаг», а шапки
+        # прежних выпусков («(этап») остались синонимами — `_LEGACY`.
         self.assertEqual(
             pdata._NODE_REQUEST_HEAD_DECREE,
+            "заявка на постановление прокурора (шаг")
+        self.assertEqual(
+            pdata._NODE_REQUEST_HEAD_DECREE_LEGACY,
             "заявка на постановление прокурора (этап")
+        self.assertTrue(pdata.is_own_request(
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (ШАГ 1) — ДОКУМЕНТ\n"
+            "Данные дела: …"))
+        self.assertTrue(pdata.is_own_request(
+            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (ШАГ 3) — ДОКУМЕНТ\n"
+            "Данные дела: …"))
         self.assertTrue(pdata.is_own_request(
             "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПРОКУРОРА (этап 1.1) — ДОКУМЕНТ\n"
             "Данные дела: …"))
-        self.assertTrue(pdata.is_own_request(
-            "ЗАЯВКА НА ПОСТАНОВЛЕНИЕ ПО ОБРАЩЕНИЮ (этап 2.1) — ДОКУМЕНТ\n"
-            "Данные дела: …"))
 
-    def test_the_clarify_request_head_speaks_the_mode(self):
+    def test_the_clarify_request_head_is_one_for_both_modes(self):
+        # Пин переписан в v88 (пункт 4 блока промта 1.53, `flat_chain`): шапка
+        # раунда одна на оба режима — «ЗАЯВКА НА УТОЧНЕНИЕ ШАГА N — ВОПРОСЫ
+        # ПРОКУРОРУ (раунд N-2)», а метка раунда плоская.
         first = gcase.clarify_request(self._decree(), "2.1").splitlines()[0]
-        self.assertTrue(first.startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПОСТАНОВЛЕНИЯ "
-                                         "ПРОКУРОРА (этап 1.1, раунд 1.1-2"))
+        self.assertEqual(first, "ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 1 — ВОПРОСЫ "
+                                "ПРОКУРОРУ (раунд 1-2)")
         review = gcase.clarify_request(_review_case(), "2.1").splitlines()[0]
-        self.assertTrue(review.startswith("ЗАЯВКА НА УТОЧНЕНИЕ ПО ОБРАЩЕНИЮ "
-                                          "(этап 2.1"))
+        self.assertEqual(review, "ЗАЯВКА НА УТОЧНЕНИЕ ШАГА 2 — ВОПРОСЫ "
+                                 "ПРОКУРОРУ (раунд 2-2)")
 
     def test_the_first_decree_document_is_numbered_one(self):
         case = self._decree()
@@ -784,9 +811,12 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(ogp_stages.close_caption(_decree_case()), "Закрыть")
 
     def test_the_request_file_name_uses_the_window_numbering(self):
+        # Пин переписан в v88 (`flat_chain`): имя файла заявки — «Заявка (Шаг
+        # N).txt», а номер шага считает `gov_steps`, а не `modes.node_display`.
         body = _method(UI, DIALOG, "_run_main_action")
-        self.assertIn("shown = modes.node_display(self.mode, kind)", body)
-        self.assertIn('request_name=f"Заявка (Этап {shown}).txt"', body)
+        self.assertIn("shown = steps.caption_by_case(self.case, kind)", body)
+        self.assertIn('request_name=f"Заявка ({shown}).txt"', body)
+        self.assertNotIn("modes.node_display(self.mode, kind)", body)
 
 
 class GmodesReferenceTests(unittest.TestCase):

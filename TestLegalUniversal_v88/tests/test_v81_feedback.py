@@ -326,7 +326,10 @@ class DecreeGapRequestTests(unittest.TestCase):
 
     def test_review_intake_is_untouched(self):
         text = gcases.intake_request(self.case, "Jonathan Raine")
-        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (этап 1)", text)
+        # Пин переписан в v88 (решение `flat_chain`): решение по обращению —
+        # «Шаг 1» плоской цепочки, поэтому шапка заявки говорит «(ШАГ 1)».
+        # Само содержание заявки рассмотрения обращения не менялось.
+        self.assertIn("ЗАЯВКА НА ПРОВЕРКУ ОБРАЩЕНИЯ (ШАГ 1)", text)
         self.assertIn("Состояние:", text)
 
 

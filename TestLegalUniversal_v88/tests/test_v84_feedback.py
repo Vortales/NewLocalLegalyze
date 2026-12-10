@@ -488,10 +488,14 @@ class NoWaitingStateTests(unittest.TestCase):
         self.assertTrue(stages.node_state(case, "2.2")["can_run"])
 
     def test_the_dossier_step_is_reachable(self):
-        self.assertIn("ogp_stages.DOSSIER_CAPTION", self.refresh)
+        # Пин переписан в v88 (`flat_chain`, `ai_decides_final_step`): подпись
+        # последнего шага несёт номер («Шаг 8 — Дело»), поэтому шаг «Дело»
+        # определяется признаком `ogp_stages.dossier_step`, а не сравнением
+        # подписей.
+        self.assertIn("ogp_stages.dossier_step(self.case)", self.refresh)
         run = _method(UI, DIALOG, "_run_main_action")
         self.assertIn("_dossier_build_requested()", run)
-        self.assertIn("ogp_stages.DOSSIER_CAPTION", run)
+        self.assertIn("ogp_stages.dossier_step(self.case)", run)
 
 
 class NoAutoFirstTests(unittest.TestCase):
@@ -505,8 +509,9 @@ class NoAutoFirstTests(unittest.TestCase):
     def test_the_gap_answer_invites_the_prosecutor(self):
         body = _method("main.py", "MainWindow", "_apply_gov_gap")
         self.assertIn("gov.gap.first_step_ready", body)
-        self.assertIn("нажмите «Этап", body)
-        self.assertIn("gmodes.node_display(self._gov_mode, kind)", body)
+        # Пин переписан в v88 (`flat_chain`): статус зовёт нажать «Шаг 1».
+        self.assertIn("нажмите «{shown}»", body)
+        self.assertIn("gsteps.caption_by_case(case, kind)", body)
         self.assertIn("dialog.refresh_case(case)", body)
         self.assertNotIn("note_request_queued(", body)
         self.assertNotIn("_auto_document_request(", body)
@@ -625,38 +630,45 @@ class CaseTitleTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 class ClarifyFileNumberingTests(unittest.TestCase):
-    """«Уточнение 1.1-2.txt», а не «Уточнение 2.1-2.txt»."""
+    """«Уточнение 1-2.txt» — метка плоской цепочки шагов (v88)."""
 
-    def test_the_label_follows_the_mode(self):
-        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "decree"), "1.1-2")
-        self.assertEqual(gcase.clarify_shown_label("2.1", 1, "decree"), "1.1-3")
-        self.assertEqual(gcase.clarify_shown_label("2.4", 0, "decree"), "1.4-2")
-        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "review"), "2.1-2")
-        self.assertEqual(gcase.clarify_shown_label("2.1", 0), "2.1-2")
-        self.assertEqual(gcase.clarify_shown_label("3", 0, "decree"), "3-2")
+    def test_the_label_follows_the_flat_numbering(self):
+        # Пин переписан в v88 (решение пользователя `flat_chain`): метка раунда
+        # печатается СКВОЗНЫМ номером шага одной цепочки, а не нумерацией
+        # режима (`decree_wording` v83/v84 отменено). Размер цепочки обязателен:
+        # без него служебные узлы «3» и «dossier» номера не получают.
+        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "decree", 4), "1-2")
+        self.assertEqual(gcase.clarify_shown_label("2.1", 1, "decree", 4), "1-3")
+        self.assertEqual(gcase.clarify_shown_label("2.4", 0, "decree", 4), "4-2")
+        self.assertEqual(gcase.clarify_shown_label("2.1", 0, "review", 4), "2-2")
+        self.assertEqual(gcase.clarify_shown_label("2.1", 0), "2-2")
+        self.assertEqual(gcase.clarify_shown_label("3", 0, "decree", 4), "5-2")
+        self.assertEqual(gcase.clarify_shown_label("3", 0, "review", 4), "6-2")
 
-    def test_the_request_file_name_follows_the_mode(self):
-        self.assertEqual(gcase.clarify_request_name("2.1", 0, "decree"),
-                         "Уточнение 1.1-2.txt")
-        self.assertEqual(gcase.clarify_request_name("2.1", 1, "decree"),
-                         "Уточнение 1.1-3.txt")
+    def test_the_request_file_name_follows_the_flat_numbering(self):
+        self.assertEqual(gcase.clarify_request_name("2.1", 0, "decree", 4),
+                         "Уточнение 1-2.txt")
+        self.assertEqual(gcase.clarify_request_name("2.1", 1, "decree", 4),
+                         "Уточнение 1-3.txt")
         self.assertEqual(gcase.clarify_request_name("2.1", 0),
-                         "Уточнение 2.1-2.txt")
-        self.assertEqual(gcase.clarify_request_name("3", 0, "decree"),
-                         "Уточнение 3-2.txt")
+                         "Уточнение 2-2.txt")
+        self.assertEqual(gcase.clarify_request_name("3", 0, "decree", 4),
+                         "Уточнение 5-2.txt")
 
     def test_the_answer_file_is_named_the_same_way(self):
         body = _method("main.py", "MainWindow", "_apply_gov_clarify")
-        self.assertIn("pcases.clarify_request_name(node_kind, rounds_before,",
-                      body)
-        self.assertIn("self._gov_mode)", body)
+        # Пин переписан в v88 (`flat_chain`): имя файла ответа раунда считает
+        # `gov_steps.plan_size`, иначе метка осталась бы служебной.
+        self.assertIn("name = pcases.clarify_request_name(", body)
+        self.assertIn("gsteps.plan_size(case))", body)
         self.assertIn('(name[:-4] + " (ИИ-ответ).txt")', body)
 
-    def test_the_form_uses_the_mode_numbering(self):
+    def test_the_form_uses_the_flat_numbering(self):
         body = _method(UI, DIALOG, "_send_clarify_request")
         self.assertIn("ogp_stages.shown_clarify_label(", body)
-        self.assertIn("request_name = cases.clarify_request_name(\n"
-                      "                    kind, rounds, self.mode)", body)
+        # Пин переписан в v88 (`flat_chain`): форма передаёт размер цепочки.
+        self.assertIn("request_name = cases.clarify_request_name(", body)
+        self.assertIn("steps.plan_size(self.case))", body)
         note = _method(UI, DIALOG, "_clarify_answer_file_note")
         self.assertIn("ogp_stages.shown_clarify_label(self.case, label)", note)
 
