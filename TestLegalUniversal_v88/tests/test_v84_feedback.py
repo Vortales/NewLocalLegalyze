@@ -683,7 +683,7 @@ class OneFolderPerNodeTests(unittest.TestCase):
     def test_the_node_folder_survives_a_plan_rebuild(self):
         case = _decree_case()
         first = gcase.node_folder(self.root, case, "2.3", "О вызове на допрос")
-        self.assertTrue(first.name.startswith("Этап 1.3"))
+        self.assertTrue(first.name.startswith("Шаг 3"), first.name)
         # ИИ пересобрал порядок: шаг 3 теперь называется иначе
         case.work_chains[0]["steps"][2]["title"] = \
             "О привлечении лица в качестве обвиняемого"
@@ -691,18 +691,19 @@ class OneFolderPerNodeTests(unittest.TestCase):
                                    "О привлечении лица в качестве "
                                    "обвиняемого")
         self.assertEqual(first, second)
-        self.assertEqual(first.name, "Этап 1.3 — допрос")
+        self.assertEqual(first.name, "Шаг 3 — допрос")
         chain_dir = first.parent
         self.assertEqual(chain_dir.name, "Цепочка A")
         self.assertEqual([item.name for item in chain_dir.iterdir()
-                          if item.is_dir()], ["Этап 1.3 — допрос"])
+                          if item.is_dir()], ["Шаг 3 — допрос"])
 
     def test_the_reuse_is_reported(self):
         body = _method("gov_case.py", "GovCase", "stage_folder_v66")
         self.assertIn("gov.node_folder.reused", body)
         self.assertIn("self._node_folder_in_use(folder, kind, mode)", body)
         scan = _method("gov_case.py", "GovCase", "_node_folder_in_use")
-        self.assertIn('dl.stage_dir_name(kind, "", mode=mode)', scan)
+        self.assertIn('dl.stage_dir_name(kind, "", mode=mode,', scan)
+        self.assertIn("plan_size=len(self.current_plan() or [])", scan)
         self.assertIn('item.name.startswith(prefix + " — ")', scan)
 
     def test_the_guess_does_not_take_a_neighbour_node(self):
@@ -710,8 +711,12 @@ class OneFolderPerNodeTests(unittest.TestCase):
         gcase.node_folder(self.root, case, "2.1",
                           "О возбуждении уголовного дела")
         guess = gcase.node_folder_guess(self.root, case, "1", "0001-1")
-        self.assertTrue(guess.name.startswith("Этап 1"), guess.name)
-        self.assertNotIn("Этап 1.1", guess.name)
+        # Пин переписан в v88 (`flat_chain`, `ai_names_first_step_decree`):
+        # узел «1» надзорного режима — описание ситуации, шага цепочки у него
+        # нет, поэтому его папка называется «Описание ситуации» и не ловит
+        # папку первого шага («Шаг 1 — возбуждение УД»).
+        self.assertTrue(guess.name.startswith("Описание ситуации"), guess.name)
+        self.assertNotIn("Шаг 1", guess.name)
 
     def test_the_answer_folder_is_the_request_folder(self):
         case = _decree_case()
@@ -776,7 +781,7 @@ class NominativeFolderNamesTests(unittest.TestCase):
         folder = gcase.node_folder(self.root, case, "2.3",
                                    "О привлечении лица в качестве обвиняемого")
         self.assertEqual(folder.name,
-                         "Этап 1.3 — привлечение-лица-в-качестве-обвиняемого")
+                         "Шаг 3 — привлечение-лица-в-качестве-обвиняемого")
         self.assertNotIn("привлечении", folder.name)
 
     def test_the_known_step_keeps_its_short_label(self):
@@ -811,10 +816,12 @@ class NominativeFolderNamesTests(unittest.TestCase):
         # папки — прежняя.
         case = _decree_case()
         stem = gcase.node_stem(case, "2.3", "0001-3", "О вызове на допрос")
-        self.assertEqual(stem, "0001-3 — Этап 1.3")
+        # Пин переписан в v88 (решение `flat_chain`): третий шаг цепочки —
+        # «0001-3 — Шаг 3», папка того же шага — «Шаг 3 — допрос».
+        self.assertEqual(stem, "0001-3 — Шаг 3")
         folder = gcase.node_folder(self.root, case, "2.3",
                                    "О вызове на допрос")
-        self.assertEqual(folder.name, "Этап 1.3 — допрос")
+        self.assertEqual(folder.name, "Шаг 3 — допрос")
         self.assertNotIn("вызове", folder.name)
 
 

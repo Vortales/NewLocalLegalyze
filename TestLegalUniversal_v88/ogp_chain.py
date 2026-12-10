@@ -516,6 +516,69 @@ def plan_end_present(text: str) -> bool:
     return any(_is_head(line, _PLAN_END_SOFT) for line in raw.splitlines())
 
 
+#: Маркеры вида деятельности в строке плана ИИ (v88, решение `ai_named_steps`).
+ACTIVITY_MARKS = ("ВИД ДЕЯТЕЛЬНОСТИ", "ДЕЯТЕЛЬНОСТЬ", "ДЕЙСТВИЕ", "ПОЛНОМОЧИЕ")
+#: Маркеры пояснения «зачем этот шаг нужен» — прежний формат строки плана.
+WHY_MARKS = ("ЗАЧЕМ", "ПОЧЕМУ", "ВЫГОДА")
+
+
+def _marker_part(part: str, marks) -> str:
+    """Текст после маркера («ЗАЧЕМ: …», «ВИД ДЕЯТЕЛЬНОСТИ: …») или пустая строка."""
+    body = str(part or "").strip()
+    upper = body.upper()
+    for mark in marks:
+        if not upper.startswith(mark):
+            continue
+        return body[len(mark):].strip().lstrip(":．. ").strip()
+    return ""
+
+
+def split_step_body(body: str) -> tuple:
+    """Строка плана ИИ → (название, вид деятельности, «зачем») — v88.
+
+    Формат строки плана (блок v88 промта 1.53, пункт 2):
+    «N. НАЗВАНИЕ ПОСТАНОВЛЕНИЯ — ВИД ДЕЯТЕЛЬНОСТИ — ЗАЧЕМ: пояснение».
+
+    Прежние форматы читаются так же: «N. НАЗВАНИЕ — ЗАЧЕМ: пояснение» и
+    «N. НАЗВАНИЕ — пояснение» (вид деятельности остаётся пустым, вторая часть
+    уходит в «зачем»). Названия и порядок клиент печатает дословно, ничего не
+    выдумывая (решение `ai_named_steps`).
+    """
+    text = re.sub(r"\s+", " ", str(body or "")).strip()
+    if not text:
+        return "", "", ""
+    parts = [chunk.strip() for chunk in re.split(r"\s[—–-]\s", text)]
+    parts = [chunk for chunk in parts if chunk]
+    if not parts:
+        return "", "", ""
+    title = parts[0]
+    rest = parts[1:]
+    why = ""
+    why_index = None
+    for index, part in enumerate(rest):
+        marked = _marker_part(part, WHY_MARKS)
+        if marked or part.upper().rstrip(":") in WHY_MARKS:
+            why = marked or " ".join(rest[index + 1:]).strip(" .")
+            why_index = index
+            break
+    head = rest[:why_index] if why_index is not None else list(rest)
+    activity = ""
+    if head:
+        marked = _marker_part(head[0], ACTIVITY_MARKS)
+        if marked:
+            activity = marked
+            head = head[1:]
+        elif len(head) > 1 or why_index is not None:
+            # «название — вид деятельности — ЗАЧЕМ: …» (или две части при
+            # явном маркере «ЗАЧЕМ»): вторая часть — вид деятельности.
+            activity = head[0]
+            head = head[1:]
+    if head and not why:
+        # Прежний формат: вторая часть — пояснение «зачем».
+        why = " ".join(head)
+    return title.strip(" .»«\"'"), activity.strip(" .,;:"), why.strip(" .")
+
+
 def parse_plan(text: str) -> list:
     """План этапа 2: [{'n': 1, 'kind': 'case', 'title': ..., 'why': ...}].
 
@@ -544,16 +607,14 @@ def parse_plan(text: str) -> list:
             body = line.strip().lstrip("-*•·> ").strip()
         if not number or not body:
             continue
-        # «О возбуждении уголовного дела — нужно установить факт»
-        title, why = body, ""
-        for sep in (" — ", " – ", " - ", ": ", ";"):
-            if sep in body:
-                title, why = body.split(sep, 1)
-                break
-        title = title.strip(" .»«\"")
+        # «О возбуждении уголовного дела — надзорная проверка — ЗАЧЕМ: …»
+        # (v88, решение `ai_named_steps`: вид деятельности называет ИИ).
+        title, activity, why = split_step_body(body)
+        if not title:
+            title = body.strip(" .»«\"")
         kind = step_kind_from_text(title) or step_kind_from_text(why)
         steps.append({"n": number, "kind": kind, "title": title,
-                      "why": why.strip(" .")})
+                      "activity": activity, "why": why.strip(" .")})
     steps.sort(key=lambda item: item["n"])
     return steps
 

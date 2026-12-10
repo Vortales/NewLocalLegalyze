@@ -564,11 +564,15 @@ class DecreeFolderTests(unittest.TestCase):
         self.assertEqual(old.name, "0001")
 
     def test_stage_folder_is_numbered_in_the_mode_numbering(self):
+        # Пин переписан в v88 (решение `flat_chain`): нумерация шагов сквозная
+        # в обоих режимах — в постановлении прокурора первый шаг цепочки это
+        # «Шаг 1», в рассмотрении обращения он идёт вторым (после решения по
+        # обращению) и называется «Шаг 2».
         self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД",
                                            mode="decree"),
-                         "Этап 1.1 — возбуждение УД")
+                         "Шаг 1 — возбуждение УД")
         self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД"),
-                         "Этап 2.1 — возбуждение УД")
+                         "Шаг 2 — возбуждение УД")
 
     def test_node_folder_of_the_decree_case(self):
         case = _decree_case()
@@ -577,7 +581,8 @@ class DecreeFolderTests(unittest.TestCase):
         parts = folder.relative_to(self.root).parts
         self.assertEqual(parts[0], "Постановление прокурора")
         self.assertEqual(parts[1], "0001")
-        self.assertTrue(parts[-1].startswith("Этап 1.1"))
+        # v88 (`flat_chain`): папка первого шага — «Шаг 1 — …».
+        self.assertTrue(parts[-1].startswith("Шаг 1"), parts[-1])
 
     def test_node_folder_guess_looks_into_the_decree_wrapper(self):
         case = _decree_case()
@@ -587,7 +592,8 @@ class DecreeFolderTests(unittest.TestCase):
         parts = guess.relative_to(self.root).parts
         self.assertEqual(parts[0], "Постановление прокурора")
         self.assertEqual(parts[1], "0001")
-        self.assertTrue(parts[-1].startswith("Этап 1.1"))
+        # v88 (`flat_chain`): угаданная папка — того же шага («Шаг 1 — …»).
+        self.assertTrue(parts[-1].startswith("Шаг 1"), parts[-1])
         self.assertNotIn("Обращение", str(guess))
 
     def test_modeless_case_would_land_in_the_appeal_folder(self):
@@ -1215,26 +1221,31 @@ class DecreeFileNamingTests(unittest.TestCase):
     """Решение `file_stem_mode` = mode_stem: имя файла в нумерации режима."""
 
     def test_the_stem_follows_the_folder(self):
-        self.assertEqual(dl.file_stem("0001-2", "2.1", "", mode="decree"),
-                         "0001-2 — Этап 1.1")
+        # Пин переписан в v88 (`flat_chain`): имя файла, подпись и имя папки
+        # несут ОДИН сквозной номер шага — «0001-1 — Шаг 1», «Шаг 1 — …».
+        self.assertEqual(dl.file_stem("0001-1", "2.1", "", mode="decree"),
+                         "0001-1 — Шаг 1")
         self.assertEqual(dl.stage_dir_name("2.1", "возбуждение УД",
                                            mode="decree"),
-                         "Этап 1.1 — возбуждение УД")
-        self.assertEqual(dl.stage_caption("2.1", mode="decree"), "Этап 1.1")
+                         "Шаг 1 — возбуждение УД")
+        self.assertEqual(dl.stage_caption("2.1", mode="decree"), "Шаг 1")
 
     def test_the_review_names_are_untouched(self):
-        self.assertEqual(dl.file_stem("0002-3", "2.1", "истребование"),
-                         "0002-3 — Этап 2.1")
-        self.assertEqual(dl.stage_caption("2.1"), "Этап 2.1")
+        # Пин переписан в v88 (`flat_chain`): в рассмотрении обращения шаг
+        # цепочки «2.1» показывается как «Шаг 2» (шаг 1 — решение по
+        # обращению), а номер документа совпадает с номером шага.
+        self.assertEqual(dl.file_stem("0002-2", "2.1", "истребование"),
+                         "0002-2 — Шаг 2")
+        self.assertEqual(dl.stage_caption("2.1"), "Шаг 2")
         self.assertEqual(dl.stage_dir_name("2.1", "истребование"),
-                         "Этап 2.1 — истребование")
+                         "Шаг 2 — истребование")
 
     def test_the_case_stem_takes_the_mode_from_the_case(self):
         case = _decree_case()
         case.set_doc_index("2.2", 3) if hasattr(case, "set_doc_index") else None
-        self.assertIn("Этап 1.1", gcase.node_stem(case, "2.1"))
+        self.assertIn("Шаг 1", gcase.node_stem(case, "2.1"))
         review = _review_case()
-        self.assertIn("Этап 2.1", gcase.node_stem(review, "2.1"))
+        self.assertIn("Шаг 2", gcase.node_stem(review, "2.1"))
 
     def test_the_docs_window_reads_the_mode_folder(self):
         # v83: окно «Постановления» обходило «Обращение №N» — после правки
@@ -1250,7 +1261,7 @@ class DecreeFileNamingTests(unittest.TestCase):
             items = dl.documents_on_disk(root, "1", "0001",
                                          mode=gmodes.MODE_DECREE)
             self.assertEqual(len(items), 1)
-            self.assertIn("Этап 1.1 — возбуждение УД", items[0]["caption"])
+            self.assertIn("Шаг 1 — возбуждение УД", items[0]["caption"])
             # Узел возвращается ВНУТРЕННИМ: форма сравнивает его со своим
             # активным узлом «2.1» (`_docs_preferred_row`).
             self.assertEqual(items[0]["node"], "2.1")

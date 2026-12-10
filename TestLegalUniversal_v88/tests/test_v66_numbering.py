@@ -218,22 +218,27 @@ class FolderLayoutTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_node_folder_for_stage_one(self):
+        # Пин переписан в v88 (решение `flat_chain`): нумерация шагов сквозная —
+        # папка первого шага называется «Шаг 1», а не «Этап 1».
         case = _accepted(PLAN_TWO)
         path = cases.node_folder(self.root, case, "1")
         self.assertTrue(path.is_dir())
-        self.assertTrue(path.name.startswith("Этап 1"))
+        self.assertTrue(path.name.startswith("Шаг 1"), path.name)
         self.assertEqual(path.parent.name, "0001")
         # v84 (`single_wrapper`): обёртка общая — «Обращение», номер дела в её
         # имя не входит (дело различает подпапка «0001»).
         self.assertEqual(path.parent.parent.name, "Обращение")
 
     def test_node_folder_for_chain_substage(self):
+        # Пин переписан в v88 (`flat_chain`): шаг цепочки — «Шаг 2» (первый шаг
+        # цепочки идёт вторым после решения по обращению), а завершение
+        # обращения — предпоследний шаг «Шаг 4» при цепочке из двух шагов.
         case = _accepted(PLAN_THREE)
         path = cases.node_folder(self.root, case, "2.1")
-        self.assertTrue(path.name.startswith("Этап 2.1"))
+        self.assertTrue(path.name.startswith("Шаг 2"), path.name)
         self.assertEqual(path.parent.name, "Цепочка A")
         final = cases.node_folder(self.root, case, "3")
-        self.assertTrue(final.name.startswith("Этап 3"))
+        self.assertTrue(final.name.startswith("Шаг 4"), final.name)
         self.assertEqual(final.parent.name, "0001")
 
     def test_legacy_case_keeps_its_own_folder(self):
@@ -250,10 +255,11 @@ class FolderLayoutTests(unittest.TestCase):
         case = _accepted(PLAN_TWO)
         stem = cases.node_stem(case, "2.1")
         self.assertTrue(stem.startswith("0001-2"), stem)
-        self.assertIn("Этап 2.1", stem)
-        self.assertEqual(dl.file_stem("0001-1", "1"), "0001-1 — Этап 1")
+        # v88 (`flat_chain`): имя постановления несёт номер шага — «Шаг 2».
+        self.assertIn("Шаг 2", stem)
+        self.assertEqual(dl.file_stem("0001-1", "1"), "0001-1 — Шаг 1")
         self.assertEqual(dl.file_stem("0001-2", "2.1", "истребование"),
-                         "0001-2 — Этап 2.1")
+                         "0001-2 — Шаг 2")
         self.assertEqual(dl.page_name(stem, 1), f"{stem} — стр. 1.png")
         self.assertEqual(dl.page_name(stem, 2), f"{stem} — стр. 2.png")
 

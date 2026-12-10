@@ -42,6 +42,7 @@ import ogp_chain
 #: Цикла нет: `gov_modes` не импортирует ничего из пакетов правительства.
 import ai_request      # v83: имя вложения заявки по режиму
 import gov_modes as modes
+import gov_steps as steps
 
 # --------------------------------------------------------------------------- #
 #  Этапы
@@ -222,24 +223,26 @@ def _step_from_line(stripped: str, next_n: int) -> dict | None:
     """
     step = _STEP_LINE.match(stripped)
     if step:
-        title, why = _split_step_body(step.group(2))
+        title, activity, why = steps.split_step_body(step.group(2))
         return {
             "n": int(step.group(1)),
             "kind": ogp_chain.step_kind_from_text(title) or
                     ogp_chain.step_kind_from_text(why),
             "title": title,
+            "activity": activity,
             "why": why,
         }
     if _STEP_NO_NUMBER.match(stripped):
         # Название оставляем как у ИИ («Об истребовании видеофиксации»):
         # именно оно печатается в подписи подэтапа и в имени PNG.
-        title, why = _split_step_body(stripped)
+        title, activity, why = steps.split_step_body(stripped)
         if len(title) >= 6:
             return {
                 "n": next_n,
                 "kind": ogp_chain.step_kind_from_text(title) or
                         ogp_chain.step_kind_from_text(why),
                 "title": title,
+                "activity": activity,
                 "why": why,
             }
     return None
@@ -343,12 +346,15 @@ def split_chains(text: str) -> list:
 
 
 def _split_step_body(body: str) -> tuple:
-    body = str(body or "").strip()
-    for sep in (" — ", " – ", " - ", ": ", ";"):
-        if sep in body:
-            title, why = body.split(sep, 1)
-            return title.strip(" .»«\"'"), why.strip(" .")
-    return body.strip(" .»«\"'"), ""
+    """Название шага и пояснение «зачем» (прежняя пара).
+
+    v88 (решение `ai_named_steps`): строка плана ИИ несёт ещё и ВИД
+    ДЕЯТЕЛЬНОСТИ — целиком её разбирает `gov_steps.split_step_body` (он же
+    `ogp_chain.split_step_body`), а здесь остаётся прежняя пара для вызовов,
+    которым вид деятельности не нужен.
+    """
+    title, _activity, why = steps.split_step_body(body)
+    return title, why
 
 
 def _renumber(chains: list) -> list:

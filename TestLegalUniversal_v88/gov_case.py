@@ -352,7 +352,9 @@ def node_folder_guess(root, case: "GovCase", kind, doc_number: str = ""):
     if case is None or not case.new_numbering():
         return folder
     prefix = dl.stage_dir_name(kind, mode=(case.case_mode()
-                                           if case is not None else ""))
+                                           if case is not None else ""),
+                               plan_size=(len(case.current_plan() or [])
+                                          if case is not None else 0))
     try:
         parent = folder.parent
         if parent.is_dir():
@@ -381,9 +383,12 @@ def node_stem(case: "GovCase", kind, doc_number: str = "",
                                case.case_mode() if case is not None else "")
         # v83 (`file_stem_mode`): имя постановления печатается в нумерации
         # режима — «0001-2 — Этап 1.1» в постановлении прокурора.
+        # v88 (решение `flat_chain`): имя постановления несёт сквозной номер
+        # шага — «0001-2 — Шаг 2», а не «0001-2 — Этап 2.1».
         return dl.file_stem(dl.document_number(number, index), kind,
                             node_step_label(case, kind, doc_type),
-                            mode=case.case_mode() if case is not None else "")
+                            mode=case.case_mode() if case is not None else "",
+                            plan_size=len(case.current_plan() or []))
     stage_kind = stage_kind_for_node(str(kind or ""))
     return stage_stem(doc_number or getattr(case, "number", ""),
                       case.stage_number(stage_kind) if case is not None else 1,
@@ -777,7 +782,8 @@ class GovCase:
         letter = self.work_letter if dl.node_step(kind) else ""
         folder = dl.stage_dir(root, self.number, self.doc_base, kind,
                               letter=letter, step_label=step_label,
-                              create=False, mode=mode)
+                              create=False, mode=mode,
+                              plan_size=len(self.current_plan() or []))
         existing = self._node_folder_in_use(folder, kind, mode)
         if existing is not None and existing != folder:
             base.diag_event("gov.node_folder.reused", case=str(self.number or ""),
@@ -802,7 +808,8 @@ class GovCase:
         «Этап 1.1 — допрос».
         """
         try:
-            prefix = dl.stage_dir_name(kind, "", mode=mode)
+            prefix = dl.stage_dir_name(kind, "", mode=mode,
+                                       plan_size=len(self.current_plan() or []))
             parent = folder.parent
             if not prefix or not parent.is_dir():
                 return None
@@ -862,6 +869,10 @@ class GovCase:
                               "kind": _clean(step.get("kind", "")) or
                                       ogp_chain.step_kind_from_text(title),
                               "title": title,
+                              # v88 (решение `ai_named_steps`): вид
+                              # деятельности шага называет ИИ — клиент печатает
+                              # его дословно и хранит в деле.
+                              "activity": _clean(step.get("activity", "")),
                               "why": _clean(step.get("why", ""))})
             if not steps:
                 continue

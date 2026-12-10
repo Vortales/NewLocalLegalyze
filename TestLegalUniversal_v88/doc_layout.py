@@ -43,6 +43,7 @@ import re
 # окна прокурора («Рассмотреть Обращение» / «Постановление Прокурора»).
 # `gov_modes` — данные без Qt и без импортов других модулей, циклов не даёт.
 import gov_modes as modes
+import gov_steps as steps
 import shutil
 from pathlib import Path
 
@@ -131,30 +132,24 @@ def node_step(kind) -> int:
 
 
 def canonical_index(kind, plan_size: int, mode: str = "") -> int:
-    """Индекс этапа по каноническому порядку (до фиксации).
+    """Индекс документа по каноническому порядку (до фиксации).
 
-    Этап 1 — 1; подэтап 2.N — 1 + N; этап 3 — за последним подэтапом. Для
-    плана из двух подэтапов получается согласованный набор 1, 2, 3, 4.
+    v88 (решение `flat_chain`): индекс документа и номер шага — ОДНО число.
+    Шаг 1 печатает «0001-1», шаг 2 — «0001-2» и так далее, поэтому расчёт
+    передан в `gov_steps.number` (единственный источник плоской нумерации), а
+    здесь остались прежние страховки минимума.
 
-    v87 (`first_doc_index_one`): в надзорном режиме узел «1» — проверка
-    ситуации — постановления НЕ печатает, поэтому первый номер не резервируется
-    за ним: цепочка «Постановления прокурора» идёт с «0001-1» (узел «2.N»
-    печатается этапом 1.N и получает индекс N), а итоговое «Дело» — сразу за
+    v87 (`first_doc_index_one`): в надзорном режиме узел «1» — описание
+    ситуации — постановления НЕ печатает, поэтому первый номер не
+    резервируется за ним: цепочка идёт с «0001-1», а итоговое «Дело» — сразу за
     последним постановлением цепочки. Нулевой индекс означает «документа нет».
     """
-    text = str(kind or "").strip()
-    step = node_step(text)
-    if modes.is_decree(mode):
-        if step:
-            return step
-        if text == "3":
-            return max(1, int(plan_size or 0) + 1)
+    index = steps.number(mode, kind, plan_size)
+    if index <= 0:
         return 0
-    if step:
-        return 1 + step
-    if text == "3":
-        return max(2, int(plan_size or 0) + 2)
-    return 1
+    if str(kind or "").strip() == "3":
+        return max(1 if modes.is_decree(mode) else 2, index)
+    return index
 
 
 def node_index(index_map, kind, plan_size: int = 0, mode: str = "") -> int:
@@ -211,27 +206,31 @@ def chain_dir_name(letter) -> str:
     return f"Цепочка {text}" if text else ""
 
 
-def stage_dir_name(kind, step_label: str = "", mode: str = "") -> str:
-    """Имя папки этапа: «Этап 1», «Этап 2.1 — истребование», «Этап 3».
+def stage_dir_name(kind, step_label: str = "", mode: str = "",
+                   plan_size: int = 0) -> str:
+    """Имя папки шага: «Шаг 1», «Шаг 2 — истребование», «Шаг 5 — завершение».
 
-    v80, пункт 4.1: в режиме постановления прокурора этапа решения по
-    обращению нет, поэтому цепочка постановлений по существу — «Этап 1», а
-    её подэтапы получают имена «Этап 1.1 — истребование», «Этап 1.2 — …».
-    Внутри дела узел хранится как «2.N» (`gov_modes.node_display`), поэтому
-    старые дела читаются без перенумерации.
+    v88 (решение `flat_chain`): нумерация шагов сквозная и ОДНА в окне, в
+    именах папок, в именах файлов и в PNG — «Этап 2.1» больше не печатается.
+    Внутри дела узел хранится как «2.N», поэтому дела прежних выпусков
+    читаются без перенумерации (решение `no_legacy_cases`: материал прежних
+    версий остаётся в своих папках «Этап …»).
+
+    Узел без шага (описание ситуации постановления прокурора, решение
+    `ai_names_first_step_decree`) получает папку «Описание ситуации»: первый
+    шаг цепочки в этом режиме называет ИИ, клиент обязательный первый шаг не
+    подставляет.
     """
     text = str(kind or "").strip()
-    work = "1" if modes.is_decree(mode) else "2"
-    step = node_step(text)
-    if step:
-        label = _safe(step_label)
-        name = f"Этап {work}.{step}"
-        return f"{name} — {label}" if label else name
-    if text == "3":
-        label = _safe(step_label)
-        return f"Этап 3 — {label}" if label else "Этап 3"
     label = _safe(step_label)
-    return f"Этап 1 — {label}" if label else "Этап 1"
+    index = steps.number(mode, text, plan_size)
+    if index <= 0:
+        if modes.is_decree(mode) and text in ("1", "2"):
+            return _safe(steps.SITUATION_WORD) if not label else \
+                f"{_safe(steps.SITUATION_WORD)} — {label}"
+        return f"Этап 1 — {label}" if label else "Этап 1"
+    name = steps.caption_of(index)
+    return f"{name} — {label}" if label else name
 
 
 def case_dir(root, case_number, base, mode: str = "") -> Path:
@@ -255,20 +254,21 @@ def legacy_case_dir(root, case_number, base, mode: str = "") -> Path:
 
 def stage_dir(root, case_number, base, kind, letter: str = "",
               step_label: str = "", create: bool = True,
-              mode: str = "") -> Path:
-    """Папка этапа (с подпапкой цепочки для этапа 2)."""
+              mode: str = "", plan_size: int = 0) -> Path:
+    """Папка шага (с подпапкой варианта цепочки для шагов по существу)."""
     target = case_dir(root, case_number, base, mode=mode)
     chain = chain_dir_name(letter) if node_step(kind) else ""
     if chain:
         target = target / chain
-    target = target / stage_dir_name(kind, step_label, mode=mode)
+    target = target / stage_dir_name(kind, step_label, mode=mode,
+                                     plan_size=plan_size)
     if create:
         target.mkdir(parents=True, exist_ok=True)
     return target
 
 
-def stage_caption(kind, mode: str = "") -> str:
-    """Короткая подпись этапа для имени файла: «Этап 1», «Этап 2.1», «Этап 3».
+def stage_caption(kind, mode: str = "", plan_size: int = 0) -> str:
+    """Короткая подпись шага для имени файла: «Шаг 1», «Шаг 2» (v88).
 
     Метка по существу («принятие», «истребование») входит в ИМЯ ПАПКИ; в имя
     файла остаётся только номер и этап — ровно как в согласованной схеме
@@ -284,6 +284,15 @@ def stage_caption(kind, mode: str = "") -> str:
     прежних выпусков читаются как прежде.
     """
     text = str(kind or "").strip()
+    index = steps.number(mode, text, plan_size)
+    if index:
+        return steps.caption_of(index)
+    if modes.is_decree(mode) and text in ("1", "2"):
+        # Узел без шага: описание ситуации, которое прокурор даёт сам, а первый
+        # шаг цепочки называет ИИ (решение `ai_names_first_step_decree`).
+        return steps.SITUATION_WORD
+    # Материал прежних выпусков — в прежней нумерации: ничего не переносим
+    # (решение `no_legacy_cases`).
     step = node_step(text)
     if step:
         return "Этап " + modes.node_display(mode, f"2.{step}")
@@ -292,7 +301,8 @@ def stage_caption(kind, mode: str = "") -> str:
     return "Этап 1"
 
 
-def file_stem(number, kind, step_label: str = "", mode: str = "") -> str:
+def file_stem(number, kind, step_label: str = "", mode: str = "",
+              plan_size: int = 0) -> str:
     """Имя документа без страниц: «0001-2 — Этап 2.1».
 
     `step_label` принят для совместимости вызовов, но в имя файла не попадает:
@@ -303,8 +313,16 @@ def file_stem(number, kind, step_label: str = "", mode: str = "") -> str:
     нумерации окна (`stage_caption`): в постановлении прокурора то же имя
     выглядит как `0001-2 — Этап 1.1 — стр. 1.png`.
     """
-    return _safe(f"{number} — {stage_caption(kind, mode=mode)}",
-                 "постановление")
+    # v88 (`flat_chain`): номер шага виден из общего номера документа
+    # («0001-2» — шаг 2), поэтому имя файла согласовано с окном и папкой даже
+    # там, где размер цепочки неизвестен.
+    index = 0
+    tail = str(number or "").rpartition("-")[2]
+    if tail.isdigit():
+        index = int(tail)
+    caption = steps.caption_of(index) if index else \
+        stage_caption(kind, mode=mode, plan_size=plan_size)
+    return _safe(f"{number} — {caption}", "постановление")
 
 
 def page_name(stem, page: int) -> str:
@@ -324,6 +342,8 @@ def page_name(stem, page: int) -> str:
 ARCHIVE_DIR_NAME = "Архив"
 
 _STAGE_RE = re.compile(r"Этап\s+(\d+)(?:\.(\d+))?", re.IGNORECASE)
+#: v88 (`flat_chain`): папки и файлы нового выпуска несут «Шаг N».
+_STEP_DIR_RE = re.compile(r"Шаг\s+(\d+)", re.IGNORECASE)
 _PAGE_RE = re.compile(r"стр\.\s*(\d+)", re.IGNORECASE)
 
 #: Общий номер постановления новой схемы: `0002`, `0002-1`, `0001-3`.
@@ -337,18 +357,35 @@ def _page_sort_key(path: Path):
 
 
 def _stage_sort_key(caption: str):
-    """Порядок этапов в списке: 1, 2.1 … 2.N, 3, затем всё прочее."""
-    match = _STAGE_RE.search(str(caption or ""))
+    """Порядок в списке: шаги 1, 2, 3 … (v88), затем прежние этапы 1, 2.1, 3."""
+    text = str(caption or "")
+    step = _STEP_DIR_RE.search(text)
+    if step:
+        return (0, int(step.group(1)), "")
+    match = _STAGE_RE.search(text)
     if not match:
-        return (9, 99, str(caption or ""))
+        return (9, 99, text)
     etap = int(match.group(1))
-    step = int(match.group(2) or 0)
-    return (etap, step, "")
+    number = int(match.group(2) or 0)
+    return (etap, number, "")
 
 
-def node_of_folder(name: str) -> str:
-    """Узел по имени папки этапа: «Этап 2.1 — истребование» → «2.1»."""
-    match = _STAGE_RE.search(str(name or ""))
+def node_of_folder(name: str, mode: str = "", plan_size: int = 0) -> str:
+    """Служебный узел по имени папки.
+
+    v88 (`flat_chain`): папка нового выпуска называется «Шаг 2 — истребование»,
+    и номер шага переводится в узел дела (`gov_steps.kind_of`): в рассмотрении
+    обращения шаг 2 — это узел «2.1», в постановлении прокурора — «2.2».
+    Папки прежних выпусков («Этап 2.1 — …») читаются как прежде — материал
+    прежних версий не переносится (решение `no_legacy_cases`).
+    """
+    text = str(name or "")
+    if text.strip().lower().startswith(steps.SITUATION_WORD.lower()):
+        return "1"
+    match = _STEP_DIR_RE.search(text)
+    if match:
+        return steps.kind_of(mode, int(match.group(1)), plan_size)
+    match = _STAGE_RE.search(text)
     if not match:
         return ""
     return f"{match.group(1)}.{match.group(2)}" if match.group(2) \
@@ -356,7 +393,7 @@ def node_of_folder(name: str) -> str:
 
 
 def documents_on_disk(root, case_number, base: str = "",
-                      mode: str = "") -> list:
+                      mode: str = "", plan_size: int = 0) -> list:
     """Постановления обращения по файлам, которые УЖЕ лежат на диске (v67, п.4).
 
     Замечание пользователя (п.4 обратной связи 66v): «Необходимо
@@ -447,7 +484,9 @@ def documents_on_disk(root, case_number, base: str = "",
                 caption = f"{caption} · корень дела"
             found.append({
                 "caption": caption,
-                "node": modes.node_internal(mode, node_of_folder(stage.name)),
+                "node": modes.node_internal(
+                    mode, node_of_folder(stage.name, mode=mode,
+                                         plan_size=plan_size)),
                 "number": doc_number,
                 "folder": stage,
                 "pages": pages,
