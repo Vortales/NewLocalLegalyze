@@ -1,0 +1,45 @@
+env) PS D:\Users\79528\PycharmProjects\PythonProject1\Legalyze\test2\TestLegalUniversal_v79> python -m nuitka --mode=standalone --mingw64 --lto=yes --enable-plugin=pyqt6 --windows-console-mode=disable --windows-icon-from-ico=icon.ico --include-package=requests --include-package=urllib3 --include-package=websocket --include-package=cryptography --include-package=fpdf --include-package=PIL --include-data-dir=data=data --nofollow-import-to=websocket.policyserver --nofollow-import-to=websocket.server --include-distribution-metadata=PyQt6 --include-distribution-metadata=PyQt6-Qt6 --include-distribution-metadata=PyQt6-WebEngine --include-distribution-metadata=requests --include-distribution-metadata=urllib3 --include-distribution-metadata=websocket-client --include-distribution-metadata=cryptography --include-distribution-metadata=fpdf2 --include-distribution-metadata=pillow --assume-yes-for-downloads --product-name=Legalyze --file-description="Legalyze" --company-name=Legalyze --file-version=2.35.0.0 --product-version=2.35.0.0 --copyright="Legalyze" --report=build/nuitka-report.xml --output-dir=build --output-filename=Legalyze.exe main.py
+Nuitka-Options: Used command line options:
+Nuitka-Options:   --mode=standalone --mingw64 --lto=yes --enable-plugin=pyqt6 --windows-console-mode=disable --windows-icon-from-ico=icon.ico --include-package=requests --include-package=urllib3 --include-package=websocket --include-package=cryptography
+Nuitka-Options:   --include-package=fpdf --include-package=PIL --include-data-dir=data=data --nofollow-import-to=websocket.policyserver --nofollow-import-to=websocket.server --include-distribution-metadata=PyQt6 --include-distribution-metadata=PyQt6-Qt6
+Nuitka-Options:   --include-distribution-metadata=PyQt6-WebEngine --include-distribution-metadata=requests --include-distribution-metadata=urllib3 --include-distribution-metadata=websocket-client --include-distribution-metadata=cryptography
+Nuitka-Options:   --include-distribution-metadata=fpdf2 --include-distribution-metadata=pillow --assume-yes-for-downloads --product-name=Legalyze --file-description=Legalyze --company-name=Legalyze --file-version=2.35.0.0 --product-version=2.35.0.0 --copyright=Legalyze     
+Nuitka-Options:   --report=build/nuitka-report.xml --output-dir=build --output-filename=Legalyze.exe main.py
+Nuitka-Plugins:pyqt6: Support for PyQt6 is not perfect, e.g. Qt threading does not work, so prefer PySide6 if you can.
+Nuitka: Starting Python compilation with:
+Nuitka:   Version '4.3.4' on Python 3.12 (flavor 'Unknown') commercial grade 'not installed'.
+Nuitka:WARNING: Nuitka '4.3.4' is older than the latest stable release '4.4.1'.
+Nuitka:WARNING:     Complex topic! More information can be found at https://nuitka.net/info/outdated-nuitka-version.html
+Nuitka-Inclusion:WARNING: Not allowed to include module 'websocket.policyserver' due to 'Module is exact match of 'websocket.policyserver' instructed by user to not follow to using '--nofollow-import-to'.'.
+Nuitka-Inclusion:WARNING: Not allowed to include module 'websocket.server' due to 'Module is exact match of 'websocket.server' instructed by user to not follow to using '--nofollow-import-to'.'.
+Nuitka-Inclusion: Should decide '--prefer-source-code' vs. '--no-prefer-source-code', using existing 'fontTools.misc.bezierTools' extension module by default, but source code is available and may work too.
+Nuitka-Inclusion: Should decide '--prefer-source-code' vs. '--no-prefer-source-code', using existing 'fontTools.varLib.iup' extension module by default, but source code is available and may work too.
+Nuitka-Plugins:anti-bloat: Not including 'tkinter' automatically in order to avoid bloat, but this may cause: PIL will not be able to create Tk image objects.
+Nuitka-Plugins:pyqt6: Including Qt plugins 'iconengines,imageformats,platforms,styles,tls' below 'PyQt6\Qt6\plugins'.
+Nuitka: Completed Python level compilation and optimization.                                                                            
+Nuitka: Generating source code for C backend compiler.
+Nuitka: Running data composer tool for optimal constant value handling.                                                     
+Nuitka: Running C compilation via Scons.
+Nuitka-Scons: Backend C compiler: gcc (gcc 15.2.0).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Backend C: 100.0%|█████████████████████████| 676/676 filesNuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Nuitka-Scons: Backend C linking with 676 files (no progress information available for this stage).
+Nuitka-Scons: Running '"C:\\Users\\G5KC\\AppData\\Local\\Nuitka\\Nuitka\\Cache\\DOWNLO~1\\gcc\\x86_64\\15.2.0posix-13.0.0-msvcrt-r6\\mingw64\\bin\\gcc.exe" -o "_nuitka_temp.exe" -Wl,--stack,9863168 -flto=12 -fuse-linker-plugin -fpartial-inlining -freorder-functions -static 
+-Wl,--exclude-all-symbols -Wl,--out-implib,.\\import.lib -municode -O3 -s -Wl,--enable-auto-import -Wl,--subsystem,windows -static-libgcc blobs\\__constant.bin.obj @"@link_input.txt" -LD:\\Users\\79528\\AppData\\Local\\Programs\\Python\\PYTHON~1\\libs -lUser32 -lm -lpython312' took 589.25 seconds
+Nuitka-Scons: Compiled 676 C files using ccache.
+Nuitka-Scons: Cached C files (using ccache) with result 'cache hit': 676
+Nuitka-Postprocessing: Adding 7 icon(s) from icon file 'icon.ico'.
+Nuitka-Options: Included 17 data files due to specified data dir 'data' on command line.                                              
+Nuitka-Plugins:data-files: Included data file 'certifi\cacert.pem' due to package data for 'certifi'.
+Nuitka: Keeping build directory 'build\main.build'.
+Nuitka: Successfully created 'D:\Users\79528\PycharmProjects\PythonProject1\Legalyze\test2\TestLegalUniversal_v79\build\main.dist\Legalyze.exe'.
+Nuitka-Reports: Compilation report written to file 'build/nuitka-report.xml'.
+(.venv) PS D:\Users\79528\PycharmProjects\PythonProject1\Legalyze\test2\TestLegalUniversal_v79> 
